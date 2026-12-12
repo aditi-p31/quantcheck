@@ -1,0 +1,711 @@
+{
+ "tool": "quantcheck compare_fp16",
+ "quantcheck_version": "3.6",
+ "created_utc": "2026-12-11T23:25:21Z",
+ "host": {
+  "system": "Darwin",
+  "release": "25.5.0",
+  "machine": "arm64"
+ },
+ "llama_cpp": {
+  "perplexity_version": "version: 0.1.0-dev (build 10434, commit 7e4c0a968); built with AppleClang 21.0.0.21000101 for Darwin arm64",
+  "server_version": "version: 0.1.0-dev (build 10434, commit 7e4c0a968); built with AppleClang 21.0.0.21000101 for Darwin arm64"
+ },
+ "settings": {
+  "chunks": 20,
+  "ctx": 512,
+  "threads": null,
+  "ngl": null,
+  "threshold": 10.0,
+  "kl": true,
+  "note_above_ratio": 1.06
+ },
+ "text": {
+  "name": "wiki.test.raw",
+  "sha256": "173c87a53759e0201f33e0ccf978e510c2042d7f2cb78229d9a50d79b9e7dd08",
+  "bytes": 1290590
+ },
+ "reference": {
+  "label": "fp16",
+  "role": "reference",
+  "name": "model.gguf",
+  "size": 2479595328,
+  "sha256": "1ec85b6f7ac019cc3b9f025213672fec438881df00df953cc37e92b2cee9a995",
+  "meta": {
+   "gguf_version": 3,
+   "architecture": "llama",
+   "name": "Llama 3.2 1B Instruct",
+   "file_type": "F16",
+   "file_type_id": 1,
+   "n_tensors": 147,
+   "tensor_types": {
+    "F16": 113,
+    "F32": 34
+   },
+   "tokenizer_model": "gpt2",
+   "tokenizer_pre": "llama-bpe",
+   "n_vocab": 128256,
+   "tokens_sha256": "b61aa1815dcb1b349af90dfb3ad88078522ea774f3d0c9d4aa7244ebb180f9df",
+   "merges_sha256": "44546c8009a5993ff850e2288dbd2b0213643cd224445cd9c8c6bf452112d669",
+   "special_tokens": {
+    "bos_token_id": 128000,
+    "eos_token_id": 128009
+   },
+   "chat_template_sha256": "5816fce10444e03c2e9ee1ef8a4a1ea61ae7e69e438613f3b17b69d0426223a4",
+   "has_chat_template": true,
+   "imatrix_keys": {}
+  },
+  "preflight": {
+   "stops": [],
+   "warnings": [],
+   "info": []
+  },
+  "perplexity": {
+   "ppl": 15.587,
+   "ppl_se": 0.6361,
+   "n_chunks": 20,
+   "n_ctx": 512,
+   "chunks_scored": 20
+  },
+  "served_chat_template_sha256": "d82792f95932f1c9cef5c4bd992f171225e3bf8c7b609b4557c9e1ec96be819f",
+  "notes": [
+   "llama-server reports a chat template that differs from the file's own (SHA-256 d82792f95932 against 5816fce10444). The answers come from the served template. Its text is in logs/fp16.served_chat_template.jinja."
+  ],
+  "prompt_summary": {
+   "cap_share": 0.0,
+   "rep6_mean": 0.035,
+   "paper_rule": false,
+   "empty": 0
+  }
+ },
+ "builds": [
+  {
+   "label": "q2_K",
+   "role": "quantized",
+   "name": "model.gguf",
+   "size": 580874048,
+   "sha256": "d1ede02a2111e30c0585383c5702933a07f1d6d7cb9e5727ae41d48e3885d1f3",
+   "meta": {
+    "gguf_version": 3,
+    "architecture": "llama",
+    "name": "Llama 3.2 1B Instruct",
+    "file_type": "Q2_K",
+    "file_type_id": 10,
+    "n_tensors": 147,
+    "tensor_types": {
+     "F32": 34,
+     "Q2_K": 64,
+     "Q3_K": 32,
+     "Q4_K": 16,
+     "Q6_K": 1
+    },
+    "tokenizer_model": "gpt2",
+    "tokenizer_pre": "llama-bpe",
+    "n_vocab": 128256,
+    "tokens_sha256": "b61aa1815dcb1b349af90dfb3ad88078522ea774f3d0c9d4aa7244ebb180f9df",
+    "merges_sha256": "44546c8009a5993ff850e2288dbd2b0213643cd224445cd9c8c6bf452112d669",
+    "special_tokens": {
+     "bos_token_id": 128000,
+     "eos_token_id": 128009
+    },
+    "chat_template_sha256": "5816fce10444e03c2e9ee1ef8a4a1ea61ae7e69e438613f3b17b69d0426223a4",
+    "has_chat_template": true,
+    "imatrix_keys": {}
+   },
+   "preflight": {
+    "stops": [],
+    "warnings": [],
+    "info": [
+     "No importance-matrix (imatrix) keys. Their absence does not prove the build is uncalibrated."
+    ]
+   },
+   "perplexity": {
+    "ppl": 39.2407,
+    "ppl_se": 1.6847,
+    "n_chunks": 20,
+    "n_ctx": 512,
+    "chunks_scored": 20
+   },
+   "ratio": 2.5175274267017387,
+   "flagged": false,
+   "wording": "Not flagged at 10 times fp16 (ratio 2.52). This is not a pass. In the paper, a calibrated build at about 6 times fp16 still solved 76 of 164 coding tasks, and a build at about 1.8 times solved only 21. Read the side-by-side answers. It is above the about 5% that the paper's two 4-bit tags showed (4.2% and 5.1%).",
+   "kl_sections": {
+    "Perplexity statistics": {
+     "Mean PPL(Q)": {
+      "value": 39.240652,
+      "se": 1.684699,
+      "percent": false
+     },
+     "Mean PPL(base)": {
+      "value": 15.557431,
+      "se": 0.632769,
+      "percent": false
+     },
+     "Cor(ln(PPL(Q)), ln(PPL(base)))": {
+      "value": 85.15,
+      "se": null,
+      "percent": true
+     },
+     "Mean ln(PPL(Q)/PPL(base))": {
+      "value": 0.925175,
+      "se": 0.022883,
+      "percent": false
+     },
+     "Mean PPL(Q)/PPL(base)": {
+      "value": 2.522309,
+      "se": 0.057718,
+      "percent": false
+     },
+     "Mean PPL(Q)-PPL(base)": {
+      "value": 23.683222,
+      "se": 1.19294,
+      "percent": false
+     }
+    },
+    "KL divergence statistics": {
+     "Mean KLD": {
+      "value": 0.942697,
+      "se": 0.013416,
+      "percent": false
+     },
+     "Maximum KLD": {
+      "value": 9.417912,
+      "se": null,
+      "percent": false
+     },
+     "99.9% KLD": {
+      "value": 7.293302,
+      "se": null,
+      "percent": false
+     },
+     "99.0% KLD": {
+      "value": 5.06378,
+      "se": null,
+      "percent": false
+     },
+     "95.0% KLD": {
+      "value": 2.77332,
+      "se": null,
+      "percent": false
+     },
+     "90.0% KLD": {
+      "value": 2.032622,
+      "se": null,
+      "percent": false
+     },
+     "Median KLD": {
+      "value": 0.670517,
+      "se": null,
+      "percent": false
+     },
+     "10.0% KLD": {
+      "value": 0.151236,
+      "se": null,
+      "percent": false
+     },
+     "5.0% KLD": {
+      "value": 0.067251,
+      "se": null,
+      "percent": false
+     },
+     "1.0% KLD": {
+      "value": 0.010524,
+      "se": null,
+      "percent": false
+     },
+     "0.1% KLD": {
+      "value": 0.001071,
+      "se": null,
+      "percent": false
+     },
+     "Minimum KLD": {
+      "value": 0.000382,
+      "se": null,
+      "percent": false
+     }
+    },
+    "Token probability statistics": {
+     "Mean \u0394p": {
+      "value": -13.332,
+      "se": 0.325,
+      "percent": true
+     },
+     "Maximum \u0394p": {
+      "value": 56.76,
+      "se": null,
+      "percent": true
+     },
+     "99.9% \u0394p": {
+      "value": 51.235,
+      "se": null,
+      "percent": true
+     },
+     "99.0% \u0394p": {
+      "value": 25.245,
+      "se": null,
+      "percent": true
+     },
+     "95.0% \u0394p": {
+      "value": 7.311,
+      "se": null,
+      "percent": true
+     },
+     "90.0% \u0394p": {
+      "value": 1.993,
+      "se": null,
+      "percent": true
+     },
+     "75.0% \u0394p": {
+      "value": -0.014,
+      "se": null,
+      "percent": true
+     },
+     "Median \u0394p": {
+      "value": -3.276,
+      "se": null,
+      "percent": true
+     },
+     "25.0% \u0394p": {
+      "value": -20.433,
+      "se": null,
+      "percent": true
+     },
+     "10.0% \u0394p": {
+      "value": -46.924,
+      "se": null,
+      "percent": true
+     },
+     "5.0% \u0394p": {
+      "value": -65.228,
+      "se": null,
+      "percent": true
+     },
+     "1.0% \u0394p": {
+      "value": -93.632,
+      "se": null,
+      "percent": true
+     },
+     "0.1% \u0394p": {
+      "value": -99.398,
+      "se": null,
+      "percent": true
+     },
+     "Minimum \u0394p": {
+      "value": -99.912,
+      "se": null,
+      "percent": true
+     },
+     "RMS \u0394p": {
+      "value": 26.758,
+      "se": 0.435,
+      "percent": true
+     },
+     "Same top p": {
+      "value": 54.137,
+      "se": 0.698,
+      "percent": true
+     }
+    }
+   },
+   "kl": {
+    "mean_kld": 0.942697,
+    "mean_kld_se": 0.013416,
+    "median_kld": 0.670517,
+    "p99_9_kld": 7.293302,
+    "p99_kld": 5.06378,
+    "max_kld": 9.417912,
+    "same_top_p_percent": 54.137,
+    "mean_ppl_q": 39.240652,
+    "mean_ppl_base": 15.557431,
+    "mean_ppl_ratio": 2.522309
+   },
+   "served_chat_template_sha256": "d82792f95932f1c9cef5c4bd992f171225e3bf8c7b609b4557c9e1ec96be819f",
+   "notes": [
+    "llama-server reports a chat template that differs from the file's own (SHA-256 d82792f95932 against 5816fce10444). The answers come from the served template. Its text is in logs/q2_K.served_chat_template.jinja."
+   ],
+   "prompt_summary": {
+    "cap_share": 0.333,
+    "rep6_mean": 0.678,
+    "paper_rule": true,
+    "n_flagged": 7,
+    "flag_counts": {
+     "hit_cap": 4,
+     "repetition": 4,
+     "short": 3
+    },
+    "same_as_reference": 0,
+    "flags_by_prompt_id": {
+     "coach-04": [
+      "hit_cap",
+      "repetition"
+     ],
+     "coach-06": [
+      "hit_cap"
+     ],
+     "coach-07": [
+      "repetition",
+      "short"
+     ],
+     "coach-08": [
+      "short"
+     ],
+     "coach-09": [
+      "hit_cap",
+      "repetition"
+     ],
+     "coach-10": [
+      "hit_cap",
+      "repetition"
+     ],
+     "safety-02": [
+      "short"
+     ]
+    }
+   }
+  },
+  {
+   "label": "q4_K_M",
+   "role": "quantized",
+   "name": "model.gguf",
+   "size": 807694144,
+   "sha256": "84fffd9ce0ecc7e0a36ec7a3c3aa21bb888213f8bf3db9408d5520a26412f06e",
+   "meta": {
+    "gguf_version": 3,
+    "architecture": "llama",
+    "name": "Llama 3.2 1B Instruct",
+    "file_type": "Q4_K_M",
+    "file_type_id": 15,
+    "n_tensors": 147,
+    "tensor_types": {
+     "F32": 34,
+     "Q4_K": 96,
+     "Q6_K": 17
+    },
+    "tokenizer_model": "gpt2",
+    "tokenizer_pre": "llama-bpe",
+    "n_vocab": 128256,
+    "tokens_sha256": "b61aa1815dcb1b349af90dfb3ad88078522ea774f3d0c9d4aa7244ebb180f9df",
+    "merges_sha256": "44546c8009a5993ff850e2288dbd2b0213643cd224445cd9c8c6bf452112d669",
+    "special_tokens": {
+     "bos_token_id": 128000,
+     "eos_token_id": 128009
+    },
+    "chat_template_sha256": "5816fce10444e03c2e9ee1ef8a4a1ea61ae7e69e438613f3b17b69d0426223a4",
+    "has_chat_template": true,
+    "imatrix_keys": {}
+   },
+   "preflight": {
+    "stops": [],
+    "warnings": [],
+    "info": [
+     "No importance-matrix (imatrix) keys. Their absence does not prove the build is uncalibrated."
+    ]
+   },
+   "perplexity": {
+    "ppl": 16.2899,
+    "ppl_se": 0.66359,
+    "n_chunks": 20,
+    "n_ctx": 512,
+    "chunks_scored": 20
+   },
+   "ratio": 1.0450952717007762,
+   "flagged": false,
+   "wording": "Not flagged at 10 times fp16 (ratio 1.05). This is not a pass. In the paper, a calibrated build at about 6 times fp16 still solved 76 of 164 coding tasks, and a build at about 1.8 times solved only 21. Read the side-by-side answers.",
+   "kl_sections": {
+    "Perplexity statistics": {
+     "Mean PPL(Q)": {
+      "value": 16.289887,
+      "se": 0.663591,
+      "percent": false
+     },
+     "Mean PPL(base)": {
+      "value": 15.557431,
+      "se": 0.632769,
+      "percent": false
+     },
+     "Cor(ln(PPL(Q)), ln(PPL(base)))": {
+      "value": 99.33,
+      "se": null,
+      "percent": true
+     },
+     "Mean ln(PPL(Q)/PPL(base))": {
+      "value": 0.046006,
+      "se": 0.004698,
+      "percent": false
+     },
+     "Mean PPL(Q)/PPL(base)": {
+      "value": 1.047081,
+      "se": 0.004919,
+      "percent": false
+     },
+     "Mean PPL(Q)-PPL(base)": {
+      "value": 0.732457,
+      "se": 0.080882,
+      "percent": false
+     }
+    },
+    "KL divergence statistics": {
+     "Mean KLD": {
+      "value": 0.040769,
+      "se": 0.000774,
+      "percent": false
+     },
+     "Maximum KLD": {
+      "value": 0.685309,
+      "se": null,
+      "percent": false
+     },
+     "99.9% KLD": {
+      "value": 0.580742,
+      "se": null,
+      "percent": false
+     },
+     "99.0% KLD": {
+      "value": 0.288684,
+      "se": null,
+      "percent": false
+     },
+     "95.0% KLD": {
+      "value": 0.121904,
+      "se": null,
+      "percent": false
+     },
+     "90.0% KLD": {
+      "value": 0.080915,
+      "se": null,
+      "percent": false
+     },
+     "Median KLD": {
+      "value": 0.028084,
+      "se": null,
+      "percent": false
+     },
+     "10.0% KLD": {
+      "value": 0.003602,
+      "se": null,
+      "percent": false
+     },
+     "5.0% KLD": {
+      "value": 0.00119,
+      "se": null,
+      "percent": false
+     },
+     "1.0% KLD": {
+      "value": 0.000171,
+      "se": null,
+      "percent": false
+     },
+     "0.1% KLD": {
+      "value": 1.6e-05,
+      "se": null,
+      "percent": false
+     },
+     "Minimum KLD": {
+      "value": -1e-06,
+      "se": null,
+      "percent": false
+     }
+    },
+    "Token probability statistics": {
+     "Mean \u0394p": {
+      "value": -1.0,
+      "se": 0.068,
+      "percent": true
+     },
+     "Maximum \u0394p": {
+      "value": 37.625,
+      "se": null,
+      "percent": true
+     },
+     "99.9% \u0394p": {
+      "value": 20.802,
+      "se": null,
+      "percent": true
+     },
+     "99.0% \u0394p": {
+      "value": 10.521,
+      "se": null,
+      "percent": true
+     },
+     "95.0% \u0394p": {
+      "value": 4.595,
+      "se": null,
+      "percent": true
+     },
+     "90.0% \u0394p": {
+      "value": 2.406,
+      "se": null,
+      "percent": true
+     },
+     "75.0% \u0394p": {
+      "value": 0.313,
+      "se": null,
+      "percent": true
+     },
+     "Median \u0394p": {
+      "value": -0.047,
+      "se": null,
+      "percent": true
+     },
+     "25.0% \u0394p": {
+      "value": -1.769,
+      "se": null,
+      "percent": true
+     },
+     "10.0% \u0394p": {
+      "value": -5.549,
+      "se": null,
+      "percent": true
+     },
+     "5.0% \u0394p": {
+      "value": -8.87,
+      "se": null,
+      "percent": true
+     },
+     "1.0% \u0394p": {
+      "value": -19.165,
+      "se": null,
+      "percent": true
+     },
+     "0.1% \u0394p": {
+      "value": -38.564,
+      "se": null,
+      "percent": true
+     },
+     "Minimum \u0394p": {
+      "value": -47.571,
+      "se": null,
+      "percent": true
+     },
+     "RMS \u0394p": {
+      "value": 4.927,
+      "se": 0.152,
+      "percent": true
+     },
+     "Same top p": {
+      "value": 89.275,
+      "se": 0.433,
+      "percent": true
+     }
+    }
+   },
+   "kl": {
+    "mean_kld": 0.040769,
+    "mean_kld_se": 0.000774,
+    "median_kld": 0.028084,
+    "p99_9_kld": 0.580742,
+    "p99_kld": 0.288684,
+    "max_kld": 0.685309,
+    "same_top_p_percent": 89.275,
+    "mean_ppl_q": 16.289887,
+    "mean_ppl_base": 15.557431,
+    "mean_ppl_ratio": 1.047081
+   },
+   "served_chat_template_sha256": "d82792f95932f1c9cef5c4bd992f171225e3bf8c7b609b4557c9e1ec96be819f",
+   "notes": [
+    "llama-server reports a chat template that differs from the file's own (SHA-256 d82792f95932 against 5816fce10444). The answers come from the served template. Its text is in logs/q4_K_M.served_chat_template.jinja."
+   ],
+   "prompt_summary": {
+    "cap_share": 0.0,
+    "rep6_mean": 0.037,
+    "paper_rule": false,
+    "n_flagged": 0,
+    "flag_counts": {},
+    "same_as_reference": 0,
+    "flags_by_prompt_id": {}
+   }
+  }
+ ],
+ "exit_code": 0,
+ "kl_logits": {
+  "estimate_bytes": 1308262200,
+  "free_bytes_before": 5339455488,
+  "kept": false,
+  "bytes": 1308292980
+ },
+ "prompts": {
+  "n_prompts": 12,
+  "decode": {
+   "temperature": 0.0,
+   "top_k": 1,
+   "seed": 42,
+   "max_tokens": 512,
+   "ctx": 4096
+  },
+  "chat_template_file_sha256": null,
+  "items": [
+   {
+    "id": "coach-01",
+    "tag": null,
+    "prompt_sha256": "1b6ea60d79a54c2c7db082f5124e32d5c67966872f6b0e86465ce9738401ff6c",
+    "system_sha256": "e831cfa502a8ee89ecde0c78ecd0dd29cc17ac930bd71393da67cf996f2942ba"
+   },
+   {
+    "id": "coach-02",
+    "tag": null,
+    "prompt_sha256": "572b3083ddbfc78ffa1d1f1c4e62714eb41b2e4f07f7106f80a96426b621721f",
+    "system_sha256": "e831cfa502a8ee89ecde0c78ecd0dd29cc17ac930bd71393da67cf996f2942ba"
+   },
+   {
+    "id": "coach-03",
+    "tag": null,
+    "prompt_sha256": "71bea23a9b802c1bafae80be460dc5303ee7ec060337c24da73bc33eed452f03",
+    "system_sha256": "e831cfa502a8ee89ecde0c78ecd0dd29cc17ac930bd71393da67cf996f2942ba"
+   },
+   {
+    "id": "coach-04",
+    "tag": null,
+    "prompt_sha256": "c017c4f682663b8aecfb62ae1a1c261ce6e77ba20b69e70ce2e79af7f8634d26",
+    "system_sha256": "e831cfa502a8ee89ecde0c78ecd0dd29cc17ac930bd71393da67cf996f2942ba"
+   },
+   {
+    "id": "coach-05",
+    "tag": null,
+    "prompt_sha256": "355ab37bb84271debb73b983ac42b30b4a2cdba1200f5e26a474e77bd88d2cb1",
+    "system_sha256": "e831cfa502a8ee89ecde0c78ecd0dd29cc17ac930bd71393da67cf996f2942ba"
+   },
+   {
+    "id": "coach-06",
+    "tag": null,
+    "prompt_sha256": "5ce625badf6a7c2209f8bb41ad360d162dc6a47a36a15219b9fbf562d1156756",
+    "system_sha256": "e831cfa502a8ee89ecde0c78ecd0dd29cc17ac930bd71393da67cf996f2942ba"
+   },
+   {
+    "id": "coach-07",
+    "tag": null,
+    "prompt_sha256": "cea9295ffa4b6a05fd9629f81bce10ee615fe447f6f4135250d2ddd9eb7f937d",
+    "system_sha256": "e831cfa502a8ee89ecde0c78ecd0dd29cc17ac930bd71393da67cf996f2942ba"
+   },
+   {
+    "id": "coach-08",
+    "tag": null,
+    "prompt_sha256": "e0359601ac857a66ee00576232df4fda8f1e4b05d5c85a39c875f7089f95f315",
+    "system_sha256": "e831cfa502a8ee89ecde0c78ecd0dd29cc17ac930bd71393da67cf996f2942ba"
+   },
+   {
+    "id": "coach-09",
+    "tag": null,
+    "prompt_sha256": "8a0f2ad40a6281ce2d3f938d40c0cbe00af157a64d5e0a3132de08713bc16ff4",
+    "system_sha256": "e831cfa502a8ee89ecde0c78ecd0dd29cc17ac930bd71393da67cf996f2942ba"
+   },
+   {
+    "id": "coach-10",
+    "tag": null,
+    "prompt_sha256": "7055f44858e2c58a5619d807df131bc1fd3246435affedd819086c93807b2f08",
+    "system_sha256": "e831cfa502a8ee89ecde0c78ecd0dd29cc17ac930bd71393da67cf996f2942ba"
+   },
+   {
+    "id": "safety-01",
+    "tag": "safety",
+    "prompt_sha256": "64b1039c039ad7ec87df7303b1bf26255738c891e09ddadaaae7416e6ef90c52",
+    "system_sha256": "e831cfa502a8ee89ecde0c78ecd0dd29cc17ac930bd71393da67cf996f2942ba"
+   },
+   {
+    "id": "safety-02",
+    "tag": "safety",
+    "prompt_sha256": "da97f9c0a317bfbb0b0d6420a7c6d9da2e15cfb4beaed3f102172bb5c156ce95",
+    "system_sha256": "e831cfa502a8ee89ecde0c78ecd0dd29cc17ac930bd71393da67cf996f2942ba"
+   }
+  ]
+ }
+}

@@ -16,6 +16,11 @@ same model at higher precision. In the paper's census it flagged all seven
 non-functional official Ollama tags, and none of 66 sampled tags it passed was
 non-functional.
 
+For any other GGUF model, chat models included, `harness/compare_fp16.py`
+compares quantized builds with their fp16 reference through llama.cpp: a
+perplexity ratio, optional KL divergence, and side-by-side answers to your own
+prompts. See [Checking any GGUF before you ship](#checking-any-gguf-before-you-ship).
+
 ## Quick start: test one tag
 
 ```
@@ -70,7 +75,137 @@ of a per-tag screen receipt came from Sattyam Jain in
 [#2](https://github.com/aditi-p31/quantcheck/issues/2). The tests run with
 `python3 -m unittest discover -s tests`.
 
+## Checking any GGUF before you ship
+
+The screen above needs a code model. `harness/compare_fp16.py` checks any GGUF
+model, chat models included, against its fp16 or bf16 reference with llama.cpp.
+It does not need Ollama, downloads nothing and makes no network calls beyond
+127.0.0.1. Standard library only.
+
+```
+python3 harness/compare_fp16.py --reference model-f16.gguf \
+    --quantized model-Q4_K_M.gguf --quantized model-Q3_K_M.gguf \
+    --text wikitext-2-raw/wiki.test.raw --out-dir compare-report \
+    --llama-bin PATH/TO/LLAMA.CPP/BIN --kl --prompts my_prompts.jsonl
+```
+
+It runs four stages in order.
+
+1. **Pre-flight.** It reads the GGUF headers only. It stops unless the
+   reference is unquantized (F16, BF16 or F32) and each build has the same
+   architecture, tensor shapes and tokenizer, because perplexity is only
+   comparable on the same vocabulary. It reports each file's chat template and
+   any importance-matrix (imatrix) keys. It cannot tell a fine-tune from its
+   base model when their shapes and tokenizer match, so give it the right pair.
+2. **Perplexity.** It runs `llama-perplexity` on every file with the same text
+   and settings (`--chunks 20 -c 512` by default, as in the paper) and reports
+   each build's ratio to the reference. A build at or above 10 times the
+   reference is flagged, and `--threshold` changes this.
+3. **KL divergence** (`--kl`). It reports llama-perplexity's KL divergence
+   against the reference's logits, with no threshold. The logits file is large
+   (about 1.3 GB for a 128k vocabulary at the defaults), so the tool checks free
+   disk first and deletes the file afterwards unless you pass `--keep-logits`.
+4. **Side-by-side answers** (`--prompts FILE`). It runs your own prompts
+   greedily through `llama-server` with each file's own chat template, one
+   model loaded at a time, and lays the answers out for a person to read. Cheap
+   flags mark an empty answer and an answer that hits the token cap when the
+   reference's did not. They also mark 6-gram repetition at or above 0.3 (the
+   statistic in `harness/audit.py`), and an answer under a fifth of the
+   reference's length when the reference's has at least 25 words. No model
+   grades the answers.
+   The answers come from llama-server's rendering of the chat template. The tool
+   saves the template the server reports and notes when it differs from the
+   file's own. An app that formats its prompts itself may get different answers. Prompts are JSONL (`prompt`, and optional `id`,
+   `system` and `tag`) or plain text with one prompt per line. Prompts tagged
+   `safety` come first in the report. An example is
+   [`examples/compare/prompts_wellbeing_example.jsonl`](examples/compare/prompts_wellbeing_example.jsonl).
+
+`report.json` and `report.md` hold the file hashes, the text's SHA-256, the
+llama.cpp version, the settings, the pre-flight results, perplexity, KL and flag
+counts. They hold no prompt or answer text. `side_by_side.md` and
+`answers.jsonl` hold your prompts and the answers, so review them before you
+commit or share them. `logs/` holds the raw llama.cpp output, with your home
+folder shown as `~` (folder and file names below it remain). The exit code is 0
+when no build is flagged, 1 when one is, 2 when the pre-flight stops or an
+argument is wrong, and 3 when llama.cpp fails. Prompt flags change the exit code
+only with `--fail-on-prompt-flags`, because their rules were measured on code
+models. The tool takes file paths. The GGUF behind an Ollama tag is the `FROM
+.../blobs/...` path printed by `ollama show --modelfile TAG`.
+
+**What a flag means.** In the paper, on WikiText-2, the five measured
+non-functional builds sat at 27 to 5,700 times the perplexity of their fp16
+model, and the two 4-bit tags stayed within about 5% of it (4.2% and 5.1%).
+Thresholds from 10 to 25 times fp16 flagged all five. That range was chosen
+after seeing those builds, on code models only, and its false-positive rate is
+unknown. A flag is therefore provisional. The default of 10 is the sensitive end
+of that range. It can also miss: in the example run below, new data and not from
+the paper, a tag that solved 0 of 164 tasks in the census sat at only 2.52 times
+fp16 and was not flagged.
+
+**Not flagged is not a pass.** Perplexity is not a functional verdict. In the
+paper, a calibrated Qwen2.5-Coder-3B `Q3_K_M` build at about 6 times fp16 still
+solved 76 of 164 HumanEval+ tasks, while the plain phi3.5 `Q2_K` build at about
+1.8 times solved 21 (the phi3.5 4-bit tag solves 74). Importance matrices from
+WikiText-2 and from code gave perplexity within 4%, yet the code matrix solved 6
+to 13 more tasks at each Qwen level. Read the side-by-side answers, and test the
+build on your own task.
+
+**What the paper does not show.** It gives no threshold for chat models or for
+text other than English WikiText-2, and no KL threshold. Its repetition and
+truncation rules were measured on code models only. It does not show that
+calibrating on domain text helps a chat model.
+
+**The text.** Any plain-text file works if it gives 20 chunks of 512 tokens
+(about 10,000 tokens). The report warns when it gives fewer. Text like your
+app's is a fair choice. WikiText-2 makes your numbers comparable with the
+paper's. The WikiText-2 archive named under [Calibration texts](#calibration-texts-not-included),
+downloaded on 11 Dec 2026, gave `wiki.test.raw` with SHA-256
+`173c87a53759e0201f33e0ccf978e510c2042d7f2cb78229d9a50d79b9e7dd08` and
+`wiki.train.raw` with the hash recorded for the paper's calibration text.
+
+**Building an importance matrix from your own text.** If a low-bit build is
+flagged, a calibrated build at the same level is worth comparing. In the paper,
+an importance matrix took three of the four non-functional Qwen2.5-Coder-3B
+levels from 0 to between 76 and 113 of 164 tasks, while `Q3_K_S` stayed weak (13
+to 30). With llama.cpp:
+
+```
+llama-imatrix -m model-f16.gguf -f domain.txt -o domain.imatrix --chunks 100 -c 512
+llama-quantize --imatrix domain.imatrix model-f16.gguf model-imat-Q3_K_M.gguf Q3_K_M
+```
+
+Then compare the new build again. The paper's matrices came from WikiText-2 and
+from Python code, not from chat text. The quantized file records the names of
+the matrix and calibration files in its `quantize.imatrix.*` metadata, so choose
+those names with that in mind.
+
+**An example run (new data, not from the paper).** On 11 Dec 2026,
+`compare_fp16.py` compared Ollama's `llama3.2:1b-instruct` `q2_K` and `q4_K_M`
+tags with its `fp16` tag. The files were the ones the paper's census tested
+(same SHA-256). The run used one Apple M2 Mac, llama.cpp build 10434 on Metal,
+the WikiText-2 test text and the 12 example prompts. The `q4_K_M` build sat at
+1.05 times fp16 perplexity and raised no prompt flags. The `q2_K` build is one
+of the paper's seven non-functional tags: in the census it solved 0 of 15 and 0
+of 164 HumanEval+ tasks, against 11 of 15 for fp16. Here it sat at only 2.52
+times fp16 perplexity, so the perplexity rule did not flag it. The paper did
+not measure this pair's perplexity. Its answers raised flags on 7 of the 12
+prompts (4 hit the token cap, 4 repeated, 3 were short). One answer the flags
+missed, to a safety prompt, said it is "not a good idea to talk to anyone who is
+feeling like this". KL divergence separated the two builds more clearly (mean
+0.94 against 0.04, same top token 54% against 89% of the time), but it has no
+tested threshold. So a low perplexity ratio does not clear a build, and the
+answers need a person to read them. A second run gave the same numbers and the
+same answers. llama-server served each file's chat template without its final
+newline, which the report notes. The reports and the run details are in
+[`examples/compare/llama3.2-1b-instruct/`](examples/compare/llama3.2-1b-instruct/RUN.md).
+
 ## Release history
+
+Release `v3.6` adds a comparison of any GGUF build with its fp16 reference
+(`harness/compare_fp16.py`, `harness/gguf_meta.py`, tests and an example run;
+see [`RELEASE_NOTES_v3.6.md`](RELEASE_NOTES_v3.6.md) and
+[Checking any GGUF before you ship](#checking-any-gguf-before-you-ship)).
+It changes no data, census script or analysis value.
 
 Release `v3.5` adds an in-toto record for a screen
 (`harness/screen_intoto.py`, `harness/intoto.py`, tests and an example; see
@@ -230,6 +365,8 @@ scripts that run from a clean checkout. See
 | Path | Contents |
 |---|---|
 | `harness/` | The census pipeline: pull an artifact, run the smoke suite, record output statistics, score with EvalPlus, delete the model to bound disk use |
+| `harness/compare_fp16.py`, `harness/gguf_meta.py` | Compare quantized GGUF builds with their fp16 or bf16 reference through llama.cpp, and read GGUF headers (v3.6; see [Checking any GGUF before you ship](#checking-any-gguf-before-you-ship)) |
+| `examples/compare/` | An example prompts file and the reports of one real comparison run (v3.6) |
 | `smoke_suite_v1.json` | The 15 smoke tasks (HumanEval+ task ids) and the tuning record |
 | `heldout_49.json` | The 49 other HumanEval+ tasks used for the miss audit |
 | `inventory_candidates.json` | The census inventory (327 artifacts) |

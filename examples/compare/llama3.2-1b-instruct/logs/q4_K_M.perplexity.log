@@ -1,0 +1,11 @@
+$ ~/Documents/cache-divergence-study/bin/llama-b10434/llama-perplexity -m ~/Documents/paper/quantcheck_v3.6_work/models/llama3.2-1b-instruct-q4_K_M/model.gguf -f ~/Documents/paper/quantcheck_v3.6_work/wikitext/wikitext-2-raw/wiki.test.raw --chunks 20 -c 512
+0.01.575.791 I cmn          init: llama threadpool init, n_threads = 4
+0.01.624.767 I 
+0.01.624.790 I system_info: n_threads = 4 (n_threads_batch = 4) / 8 | MTL : EMBED_LIBRARY = 1 | CPU : NEON = 1 | ARM_FMA = 1 | DOTPROD = 1 | LLAMAFILE = 1 | ACCELERATE = 1 | REPACK = 1 | 
+0.01.624.796 I perplexity: tokenizing the input ..
+0.01.743.536 I perplexity: tokenization took 118.737 ms
+0.01.743.602 I perplexity: calculating perplexity over 20 chunks, n_ctx=512, batch_size=2048, n_seq=4
+0.04.416.466 I perplexity: 2.67 seconds per pass - ETA 0.22 minutes
+[1]7.4734,[2]10.2112,[3]11.5924,[4]12.3941,[5]12.9543,[6]13.3821,[7]13.9996,[8]14.9349,[9]16.3812,[10]16.6311,[11]16.8210,[12]17.2493,[13]18.2576,[14]17.3302,[15]17.0978,[16]16.5867,[17]16.3412,[18]16.7257,[19]16.5930,[20]16.2899,
+0.14.817.834 I Final estimate: PPL = 16.2899 +/- 0.66359
+
