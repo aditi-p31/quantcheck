@@ -55,6 +55,12 @@ python3 harness/text_screen.py --tasks examples/text/tasks.jsonl \
 
 The number 14 is illustrative. Set limits before viewing results. For critical behaviors use a separate required suite with a floor equal to its size. A recovery cannot cancel a new failure when `--fail-on-regression` is active. `--replay candidate.private.json` regrades saved answers instead of generating them again. Repeat a surprising result on the same build before attributing it to quantization.
 
+A regression check protects previously passing tasks. If the baseline passed none,
+`--fail-on-regression` stops with exit 2 and `no_passing_baseline_tasks` before
+generation. Check the baseline, task format and token limits. To evaluate a
+recovery against an absolute requirement, omit that flag and use `--min-passed`
+with a positive floor. A baseline comparison alone remains descriptive.
+
 | Exit | Meaning |
 |---|---|
 | 0 | Measurement completed. Any explicitly configured limits were met. |

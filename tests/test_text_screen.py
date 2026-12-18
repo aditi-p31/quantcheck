@@ -60,6 +60,33 @@ class TextScreenTests(unittest.TestCase):
         if os.name == "posix":
             self.assertEqual(self.saved.stat().st_mode & 0o777, 0o600)
 
+    def test_zero_pass_baseline_cannot_clear_a_regression_gate(self):
+        self.rows[0]["answer"] = "wrong"
+        self.lines("responses", self.rows)
+        self.assertEqual(self.save()["passed"], 0)
+        xml = self.root / "result.xml"
+        with patch.object(screen, "live") as live:
+            for candidate in (("--replay", self.saved), ("--answers", self.answers),
+                              ("--model", self.root / "candidate.gguf")):
+                result = self.cli(*candidate, "--baseline", self.saved, "--fail-on-regression",
+                                  "--junit", xml, code=2)
+                self.assertEqual(result["reason"], "no_passing_baseline_tasks")
+            self.assertFalse(xml.exists())
+            live.assert_not_called()
+
+    def test_zero_pass_baseline_can_be_measured_against_a_floor(self):
+        self.rows[0]["answer"] = "wrong"
+        self.lines("responses", self.rows)
+        self.save()
+        args = ("--answers", self.answers, "--baseline", self.saved)
+        self.assertEqual(self.cli(*args)["status"], "measured")
+        self.assertEqual(self.cli(*args, "--min-passed", 1, code=1)["gates_failed"],
+                         ["below_minimum"])
+        self.rows[0]["answer"] = "secret-answer"
+        self.lines("responses", self.rows)
+        self.assertEqual(self.cli(*args, "--min-passed", 1)["recovered"], 1)
+        self.cli(*args, "--min-passed", 1, "--fail-on-regression", code=2)
+
     def test_equal_total_regresses(self):
         self.save()
         self.rows[0]["answer"] = "miss"

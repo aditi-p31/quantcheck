@@ -305,6 +305,11 @@ def run(args):
     require(tasks_hash == sha(args.tasks.read_bytes()), "suite_changed")
     require(args.min_passed is None or 0 <= args.min_passed <= len(tasks), "invalid_minimum")
     base = read_record(args.baseline, tasks, tasks_hash) if args.baseline else None
+    if args.fail_on_regression:
+        # With no passing baseline tasks there is nothing to protect.
+        # Reject the policy before starting a server or writing artifacts.
+        require(any(not reasons for reasons in grade_rows(tasks, base)),
+                "no_passing_baseline_tasks")
     if args.replay:
         record = read_record(args.replay, tasks, tasks_hash)
     else:
@@ -339,7 +344,7 @@ def main(argv=None):
     p.add_argument("--max-tokens", type=int, help="live generation cap, default 128")
     p.add_argument("--baseline", type=Path, help="earlier --save record from this suite")
     p.add_argument("--min-passed", type=int, help="exit 1 below this count")
-    p.add_argument("--fail-on-regression", action="store_true", help="exit 1 for any newly failing task")
+    p.add_argument("--fail-on-regression", action="store_true", help="exit 1 on new failures, 2 if the baseline passed nothing")
     p.add_argument("--save", type=Path, help="new PRIVATE record with task IDs and generated answers")
     p.add_argument("--junit", type=Path, help="new JUnit XML for policy outcomes")
     args = p.parse_args(argv)
