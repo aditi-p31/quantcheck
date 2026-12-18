@@ -26,6 +26,7 @@ Reports (in --out-dir, which must be new or empty):
   side_by_side.md,         prompts and answers. These may hold sensitive text: review them
   answers.jsonl            before you commit or share them.
   logs/                    raw llama.cpp output.
+  --share-only             retain only summary.json with aggregate numbers and no identifiers.
 
 Exit codes: 0 not flagged; 1 flagged (a perplexity ratio at or above --threshold, or with
 --fail-on-prompt-flags any prompt flag); 2 pre-flight stop or bad arguments; 3 llama.cpp failed
@@ -37,11 +38,11 @@ Usage:
                   [--threads N] [--ngl N] [--threshold 10] [--allow-reference-type]
                   [--kl] [--logits-dir DIR] [--keep-logits]
                   [--prompts FILE] [--chat-template-file FILE] [--max-tokens 512]
-                  [--prompt-ctx 4096] [--seed 42] [--fail-on-prompt-flags]
+                  [--prompt-ctx 4096] [--seed 42] [--fail-on-prompt-flags] [--share-only]
 A file argument may be given as LABEL=PATH to name it in the reports.
 """
 import argparse, datetime, hashlib, json, math, os, platform, re, shutil, socket, subprocess, sys, time
-import urllib.error, urllib.request
+import contextlib, http.client, secrets, tempfile, urllib.parse
 from collections import Counter
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -85,8 +86,9 @@ PROMPT_FLAG_LABEL = (
     "truncation rules were measured on code models only. The short-answer rule is a heuristic.")
 PRIVACY_TEXT = (
     "side_by_side.md and answers.jsonl contain your prompts and the model's answers. Review them "
-    "before you commit or share them. report.json and report.md hold no prompt or answer text. "
-    "In logs/, your home folder is shown as ~, but folder and file names below it remain.")
+    "before you commit or share them. Keep the whole directory private. Reports include prompt "
+    "IDs, tags, hashes and file metadata. Logs can contain paths and model input. "
+    "Use --share-only for a separate aggregate run.")
 PAPER_SUPPORT = [
     "Supported by the paper: on WikiText-2, its five measured non-functional builds sat at 27 to 5,700 "
     "times fp16 perplexity and two 4-bit tags within about 5%. Thresholds from 10 to 25 times flagged all "
@@ -231,7 +233,7 @@ def ref_word(file_type):
 def judge(ratio, threshold, ref_type, prompts_ran):
     """Return (flagged, wording) for one build's perplexity ratio."""
     ref = ref_word(ref_type)
-    if ratio is None or math.isnan(ratio) or ratio >= threshold:
+    if ratio is None or not math.isfinite(ratio) or ratio <= 0 or ratio >= threshold:
         return True, FLAGGED_TEXT.format(ratio=fmt_ratio(ratio), ref=ref)
     text = NOT_FLAGGED_TEXT.format(threshold=fmt_threshold(threshold), ref=ref, ratio=fmt_ratio(ratio),
                                    next_step=NEXT_STEP_PROMPTS if prompts_ran else NEXT_STEP_NO_PROMPTS)
@@ -268,7 +270,10 @@ def check_reference(ref_sum, allow_reference_type=False):
     return stops, warnings
 
 
-_STOP_SPECIAL = ("bos_token_id", "add_bos_token")
+# The four main fields have dedicated diagnostics below. Preserve the existing
+# EOS-ID warning for differences in end-of-generation behavior.
+_SEPARATE_TOKENIZER_KEYS = {"tokenizer.ggml." + k for k in
+                            ("model", "pre", "tokens", "merges", "eos_token_id")}
 
 
 def check_pair(ref_h, ref_sum, q_h, q_sum, need_template=False, template_file=None):
@@ -279,6 +284,15 @@ def check_pair(ref_h, ref_sum, q_h, q_sum, need_template=False, template_file=No
                                                                              q_sum["architecture"]))
     rt = {t["name"]: t["shape"] for t in ref_h["tensors"]}
     qt = {t["name"]: t["shape"] for t in q_h["tensors"]}
+    for h, meta, shapes in ((ref_h, ref_sum, rt), (q_h, q_sum, qt)):
+        if not meta["architecture"] or not meta["tokenizer_model"] or not meta["n_vocab"]:
+            stops.append("Missing architecture, tokenizer model or token list.")
+        if not shapes or len(shapes) != len(h["tensors"]):
+            stops.append("The model needs a nonempty tensor table with unique tensor names.")
+        if h["kv"].get("split.count", 1) != 1:
+            stops.append("Use a single GGUF per build. A shard cannot identify the full model.")
+    if not set(q_sum["tensor_types"]).difference(gguf_meta.FULL_PRECISION_TYPES):
+        stops.append("The --quantized build has no quantized tensors.")
     shared = [n for n in rt if n in qt]
     bad_shape = ["%s %s vs %s" % (n, rt[n], qt[n]) for n in shared if rt[n] != qt[n]]
     if bad_shape:
@@ -292,16 +306,23 @@ def check_pair(ref_h, ref_sum, q_h, q_sum, need_template=False, template_file=No
         warnings.append("%d reference tensors are not in this file: %s." % (len(missing), ", ".join(_cap(missing))))
     if extra:
         warnings.append("This file has %d tensors the reference lacks: %s." % (len(extra), ", ".join(_cap(extra))))
+    # A tied output projection may be stored as its own output.weight.
+    if set(missing + extra) - {"output.weight"}:
+        stops.append("The tensor inventories differ beyond the optional output.weight.")
+    for key in sorted(set(ref_h["kv"]) | set(q_h["kv"])):
+        if not key.startswith("tokenizer.ggml.") or key in _SEPARATE_TOKENIZER_KEYS:
+            continue
+        old, new = ref_h["kv"].get(key), q_h["kv"].get(key)
+        if type(old) is not type(new) or old != new:
+            stops.append("Tokenizer metadata %s differs." % key)
     for key, label in (("tokenizer_model", "tokenizer model"), ("tokenizer_pre", "pre-tokenizer"),
                        ("n_vocab", "vocabulary size"), ("tokens_sha256", "token list"),
                        ("merges_sha256", "merge list")):
         if ref_sum[key] != q_sum[key]:
             stops.append("The %s differs from the reference's, so perplexity is not comparable." % label)
     rs, qs = ref_sum["special_tokens"], q_sum["special_tokens"]
-    for k in sorted(set(rs) | set(qs)):
-        if rs.get(k) != qs.get(k):
-            msg = "Tokenizer setting %s differs: reference %s, this file %s." % (k, rs.get(k), qs.get(k))
-            (stops if k in _STOP_SPECIAL else warnings).append(msg)
+    if rs.get("eos_token_id") != qs.get("eos_token_id"):
+        warnings.append("Tokenizer setting eos_token_id differs. Review end-of-generation behavior.")
     lesson = ("In the paper, two files with no chat template scored 5 and 6 of 15 and, with the model's "
               "instruction template, 13 and 15: a missing template can fail a test without any fault in the "
               "weights.")
@@ -352,27 +373,53 @@ def prompt_flags(q, ref):
     return flags
 
 
+def _unique_keys(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return obj
+
+
+def _single_line(s):
+    return isinstance(s, str) and bool(s.strip()) and s.strip() == s and s.isprintable()
+
+
 def load_prompts(path):
     """JSONL with "prompt" and optional "id", "system", "tag"; or plain text, one prompt per line.
 
     In plain text, empty lines and lines starting with '#' are skipped.
     """
-    with open(path, encoding="utf-8") as f:
-        lines = f.read().splitlines()
-    nonempty = [l for l in lines if l.strip()]
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            nonempty = [(i, line) for i, line in enumerate(f, 1) if line.strip()]
+    except (OSError, UnicodeError) as exc:
+        raise PreflightStop("could not read the prompts as UTF-8") from exc
     prompts = []
-    if nonempty and nonempty[0].lstrip().startswith("{"):
-        for i, l in enumerate(nonempty, 1):
+    if (str(path).lower().endswith((".jsonl", ".json", ".ndjson"))
+            or any(line.lstrip().startswith("{") for _, line in nonempty)):
+        for i, line in nonempty:
             try:
-                o = json.loads(l)
-            except ValueError as e:
-                raise PreflightStop("prompts file line %d is not JSON: %s" % (i, e))
+                o = json.loads(line, object_pairs_hook=_unique_keys)
+                # Reject unpaired Unicode surrogates before launching a model.
+                json.dumps(o, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            except (ValueError, RecursionError) as exc:
+                raise PreflightStop("prompts file line %d needs valid JSON with unique keys" % i) from exc
             if not isinstance(o, dict) or not isinstance(o.get("prompt"), str) or not o["prompt"].strip():
                 raise PreflightStop("prompts file line %d needs a non-empty \"prompt\" string" % i)
-            prompts.append({"id": str(o.get("id") or "p%02d" % i), "prompt": o["prompt"],
-                            "system": o.get("system") or None, "tag": o.get("tag") or None})
+            pid = o.get("id", "p%02d" % (len(prompts) + 1))
+            if type(pid) is not int and not _single_line(pid):
+                raise PreflightStop("prompts file line %d needs a nonempty string or integer ID" % i)
+            tag, system = o.get("tag"), o.get("system")
+            if tag is not None and not _single_line(tag):
+                raise PreflightStop("prompts file line %d has an invalid tag" % i)
+            if system is not None and (not isinstance(system, str) or not system.strip()):
+                raise PreflightStop("prompts file line %d needs a nonempty system string or null" % i)
+            prompt = {"id": str(pid), "prompt": o["prompt"], "system": system, "tag": tag}
+            if "checks" in o:
+                prompt["has_checks"] = True
+            prompts.append(prompt)
     else:
-        for l in nonempty:
+        for _, l in nonempty:
             if l.lstrip().startswith("#"):
                 continue
             prompts.append({"id": "p%02d" % (len(prompts) + 1), "prompt": l.strip(), "system": None, "tag": None})
@@ -381,7 +428,7 @@ def load_prompts(path):
     ids = [p["id"] for p in prompts]
     dup = sorted(i for i, c in Counter(ids).items() if c > 1)
     if dup:
-        raise PreflightStop("duplicate prompt ids: %s" % ", ".join(dup))
+        raise PreflightStop("duplicate prompt ids")
     return prompts
 
 
@@ -413,8 +460,14 @@ def show_cmd(cmd):
     return " ".join(("~" + c[len(home):]) if home != "~" and c.startswith(home) else c for c in cmd)
 
 
+def _private_file(path):
+    """Create output exclusively, including in an existing directory."""
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    return os.fdopen(fd, "w", encoding="utf-8", newline="\n")
+
+
 def run_logged(cmd, log_path):
-    with open(log_path, "w") as log:
+    with _private_file(log_path) as log:
         log.write("$ " + show_cmd(cmd) + "\n")
         log.flush()
         p = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT)
@@ -437,19 +490,84 @@ def kl_file_estimate(n_vocab, chunks, ctx):
 
 
 def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
 
 
-def _http(url, payload=None, timeout=REQUEST_TIMEOUT):
-    req = urllib.request.Request(url, data=json.dumps(payload).encode() if payload is not None else None,
-                                 headers={"Content-Type": "application/json"},
-                                 method="POST" if payload is not None else "GET")
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8"))
+def _http(url, payload=None, timeout=REQUEST_TIMEOUT, key=None):
+    try:
+        return _local_request(url, payload, timeout, key)
+    except (ValueError, OSError, http.client.HTTPException, RecursionError) as exc:
+        raise LlamaError("could not read a complete JSON response from llama-server") from exc
+
+
+def _local_request(url, payload, timeout, key):
+    """Connect directly to this run's local server. Never follow redirects or use proxies."""
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "http" or parsed.hostname != "127.0.0.1" or not parsed.port:
+        raise LlamaError("expected the local llama-server address")
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    with contextlib.closing(http.client.HTTPConnection("127.0.0.1", parsed.port, timeout=timeout)) as conn:
+        data = json.dumps(payload).encode() if payload is not None else None
+        conn.request("POST" if payload is not None else "GET", parsed.path, data, headers)
+        with conn.getresponse() as resp:
+            if resp.status != 200:
+                raise LlamaError("llama-server returned HTTP %d" % resp.status)
+            obj = json.loads(resp.read().decode("utf-8"), object_pairs_hook=_unique_keys)
+            if not isinstance(obj, dict) or obj.get("error"):
+                raise LlamaError("llama-server returned an invalid or error response")
+            return obj
+
+
+def assistant_text_only(obj):
+    """Reject contradictory metadata even when a plausible answer is also present."""
+    return (obj.get("role", "assistant") == "assistant"
+            and not any(obj.get(k) for k in ("error", "refusal", "tool_calls", "function_call",
+                                               "input_truncated")))
+
+
+def fits_context(prompt_tokens, decode):
+    return (type(prompt_tokens) is int and prompt_tokens > 0
+            and prompt_tokens + decode["max_tokens"] <= decode["ctx"])
+
+
+def _chat_answer(r, decode):
+    """A valid empty string can be flagged. A missing response cannot be scored."""
+    choices = r.get("choices")
+    if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+        raise LlamaError("expected one complete choice from llama-server")
+    ch = choices[0]
+    msg, usage = ch.get("message"), r.get("usage")
+    if (not isinstance(msg, dict) or not all(assistant_text_only(x) for x in (r, ch, msg))
+            or not isinstance(msg.get("content"), str)
+            or ch.get("finish_reason") not in ("length", "stop") or not isinstance(usage, dict)):
+        raise LlamaError("expected an assistant text response with usage and stop or length")
+    answer, reasoning = msg["content"], msg.get("reasoning_content")
+    if reasoning is not None and not isinstance(reasoning, str):
+        raise LlamaError("unexpected reasoning content")
+    for text in (answer, reasoning or ""):
+        text.encode("utf-8")
+    n, m = usage.get("prompt_tokens"), usage.get("completion_tokens")
+    if (type(n) is not int or n <= 0 or type(m) is not int
+            or m < 0 or m > decode["max_tokens"] or (not m and (answer or reasoning))):
+        raise LlamaError("invalid prompt or completion token count")
+    if not fits_context(n, decode):
+        raise LlamaError("the prompt and requested token budget exceed the configured prompt context")
+    if "total_tokens" in usage and (type(usage["total_tokens"]) is not int or usage["total_tokens"] != n + m):
+        raise LlamaError("contradictory usage totals")
+    details = usage.get("prompt_tokens_details")
+    if details is not None and not isinstance(details, dict):
+        raise LlamaError("invalid prompt token details")
+    cached = (details or {}).get("cached_tokens")
+    if cached is not None and (type(cached) is not int or cached != 0):
+        raise LlamaError("unexpected cache count with cache_prompt disabled")
+    if r.get("truncated") or ch.get("truncated") or msg.get("truncated"):
+        raise LlamaError("llama-server truncated its input")
+    return {"answer": answer, "reasoning": reasoning or None, "finish_reason": ch["finish_reason"],
+            "completion_tokens": m, "prompt_tokens": n}
 
 
 class LlamaServer(object):
@@ -461,10 +579,17 @@ class LlamaServer(object):
         self.proc = None
         self.base = None
         self.log = None
+        self._auth = None
+        self._alias = "quantcheck-" + secrets.token_hex(16)
+        self._key = secrets.token_hex(32)
+        self._template = None
+        self._identity = None
 
     def cmd(self, port):
-        c = [self.binary, "-m", self.model, "--host", "127.0.0.1", "--port", str(port), "-c", str(self.ctx),
+        c = [self.binary, "-m", os.path.abspath(self.model), "--host", "127.0.0.1", "--port", str(port), "-c", str(self.ctx),
              "-np", "1", "--no-webui", "--jinja", "--seed", str(self.seed)]
+        if self._auth:
+            c += ["--alias", self._alias, "--api-key-file", os.path.join(self._auth.name, "key")]
         if self.template_file:
             c += ["--chat-template-file", self.template_file]
         if self.threads:
@@ -474,38 +599,60 @@ class LlamaServer(object):
         return c
 
     def start(self):
+        try:
+            return self._start()
+        except BaseException:
+            self.stop()
+            raise
+
+    def _start(self):
         port = free_port()
+        self._auth = tempfile.TemporaryDirectory(prefix="quantcheck-")
+        with _private_file(os.path.join(self._auth.name, "key")) as key:
+            key.write(self._key + "\n")
         cmd = self.cmd(port)
-        self.log = open(self.log_path, "w")
+        self.log = _private_file(self.log_path)
         self.log.write("$ " + show_cmd(cmd) + "\n")
         self.log.flush()
         self.proc = subprocess.Popen(cmd, stdout=self.log, stderr=subprocess.STDOUT)
         self.base = "http://127.0.0.1:%d" % port
-        deadline = time.time() + SERVER_START_TIMEOUT
-        while time.time() < deadline:
+        deadline = time.monotonic() + SERVER_START_TIMEOUT
+        while time.monotonic() < deadline:
             if self.proc.poll() is not None:
                 code = self.proc.returncode
-                self.stop()
                 raise LlamaError("llama-server exited with code %s while loading %s (see logs/%s)"
                                  % (code, os.path.basename(self.model), os.path.basename(self.log_path)))
             try:
-                with urllib.request.urlopen(self.base + "/health", timeout=5) as r:
-                    if r.status == 200:
-                        return self
-            except (urllib.error.URLError, OSError, ValueError):
-                pass
+                health = _http(self.base + "/health", timeout=5, key=self._key)
+            except (LlamaError, OSError):
+                health = {}
+            if health.get("status") == "ok":
+                self._verify_server()
+                return self
             time.sleep(0.5)
-        self.stop()
         raise LlamaError("llama-server did not become ready within %d s (see logs/%s)"
                          % (SERVER_START_TIMEOUT, os.path.basename(self.log_path)))
 
+    def _verify_server(self):
+        props = _http(self.base + "/props", timeout=30, key=self._key)
+        path = props.get("model_path")
+        if path is not None:
+            try:
+                if not isinstance(path, str) or not os.path.samefile(path, self.model):
+                    raise LlamaError("llama-server reports a different GGUF path")
+            except (OSError, ValueError) as exc:
+                raise LlamaError("could not verify the served GGUF path") from exc
+        if path is None and props.get("model_alias") != self._alias:
+            raise LlamaError("could not verify the served GGUF")
+        slots = props.get("total_slots")
+        if slots is not None and (type(slots) is not int or slots != 1):
+            raise LlamaError("expected one llama-server slot")
+        self._template = props.get("chat_template")
+        if not isinstance(self._template, str) or not self._template.strip():
+            raise LlamaError("llama-server did not report a usable chat template")
+
     def served_template(self):
-        try:
-            props = _http(self.base + "/props", timeout=30)
-        except (urllib.error.URLError, OSError, ValueError):
-            return None
-        tpl = props.get("chat_template")
-        return tpl if isinstance(tpl, str) else None
+        return self._template
 
     def chat(self, prompt, decode):
         msgs = ([{"role": "system", "content": prompt["system"]}] if prompt.get("system") else [])
@@ -513,26 +660,37 @@ class LlamaServer(object):
         payload = {"messages": msgs, "temperature": decode["temperature"], "top_k": decode["top_k"],
                    "seed": decode["seed"], "max_tokens": decode["max_tokens"], "stream": False,
                    "cache_prompt": False}
-        r = _http(self.base + "/v1/chat/completions", payload)
-        ch = (r.get("choices") or [{}])[0]
-        msg = ch.get("message") or {}
-        usage = r.get("usage") or {}
-        return {"answer": msg.get("content") or "", "reasoning": msg.get("reasoning_content") or None,
-                "finish_reason": ch.get("finish_reason"), "completion_tokens": usage.get("completion_tokens"),
-                "prompt_tokens": usage.get("prompt_tokens")}
+        if not self.proc or self.proc.poll() is not None:
+            raise LlamaError("llama-server stopped before the request")
+        r = _http(self.base + "/v1/chat/completions", payload, key=self._key)
+        model = r.get("model")
+        if model not in (self._alias, self.model, os.path.abspath(self.model), os.path.basename(self.model)):
+            raise LlamaError("unexpected served model in the chat response")
+        identity = model, r.get("system_fingerprint")
+        if self._identity is not None and self._identity != identity:
+            raise LlamaError("served model identity changed during the run")
+        self._identity = identity
+        return _chat_answer(r, decode)
 
     def stop(self):
-        if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
+        try:
+            if self.proc and self.proc.poll() is None:
+                self.proc.terminate()
+                try:
+                    self.proc.wait(timeout=30)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.proc.wait()
+        finally:
             try:
-                self.proc.wait(timeout=30)
-            except subprocess.TimeoutExpired:
-                self.proc.kill()
-                self.proc.wait()
-        if self.log:
-            self.log.close()
-            self.log = None
-            scrub_file(self.log_path)
+                if self.log:
+                    self.log.close()
+                    self.log = None
+                    scrub_file(self.log_path)
+            finally:
+                if self._auth:
+                    self._auth.cleanup()
+                    self._auth = None
 
 
 # ---------------------------------------------------------------- files and reports
@@ -547,6 +705,13 @@ def sha256_file(path):
 
 def sha256_text(s):
     return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+
+def _input_state(path):
+    # A long comparison can overlap a deployment replacing the GGUF or text.
+    # Detect ordinary replacement and edits without another multi-GB read.
+    st = os.stat(path)
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
 
 
 def parse_file_arg(arg):
@@ -571,6 +736,10 @@ def assign_labels(entries):
         out.append(n)
     if len(set(out)) != len(out):
         raise PreflightStop("two files would get the same label; name them with LABEL=PATH")
+    if not all(_single_line(label) for label in out):
+        raise PreflightStop("use nonempty, single-line labels")
+    if len({safe(label).casefold() for label in out}) != len(out):
+        raise PreflightStop("two labels would overwrite the same log file. Use distinct labels")
     return out
 
 
@@ -585,7 +754,7 @@ def _jsonsafe(o):
 
 
 def write_json(path, obj):
-    with open(path, "w") as f:
+    with _private_file(path) as f:
         json.dump(_jsonsafe(obj), f, indent=1, sort_keys=False)
         f.write("\n")
 
@@ -678,7 +847,9 @@ def render_report_md(rep):
                 "{:,}".format(rep["kl_logits"]["estimate_bytes"]), rep["kl_logits"]["kept"] and "kept" or "deleted"))
         L.append("")
     pr = rep.get("prompts")
-    if pr:
+    if pr and not rep.get("error"):
+        if pr.get("checks_skipped"):
+            L += ["The input includes functional checks. Run text_screen.py separately to score them.", ""]
         L += ["## Side-by-side answers", "", PROMPT_FLAG_LABEL, "",
               "%d prompts, decode: temperature %s, top-k %s, seed %s, at most %s new tokens, context %s. "
               "Answers and prompts are in side_by_side.md and answers.jsonl, not here." % (
@@ -702,6 +873,12 @@ def render_report_md(rep):
             for n in b.get("notes", []):
                 L.append("- %s: %s" % (b["label"], n))
         if any(b.get("notes") for b in [rep["reference"]] + rep["builds"]):
+            L.append("")
+        if rep["settings"]["fail_on_prompt_flags"]:
+            L += ["Prompt flags affect the exit code. The perplexity table reports that measurement alone.", ""]
+            for b in rep["builds"]:
+                if b.get("gates_failed"):
+                    L.append("- %s failed %s" % (b["label"], ", ".join(b["gates_failed"])))
             L.append("")
         L.append(PRIVACY_TEXT)
         L.append("")
@@ -747,7 +924,7 @@ def render_side_by_side(rep, prompts, answers):
 # ---------------------------------------------------------------- main flow
 
 def build_parser():
-    ap = argparse.ArgumentParser(description="Compare quantized GGUF builds with their fp16/bf16 reference "
+    ap = argparse.ArgumentParser(allow_abbrev=False, description="Compare quantized GGUF builds with their fp16/bf16 reference "
                                              "(quantcheck %s)." % VERSION)
     ap.add_argument("--reference", required=True, help="unquantized reference GGUF (F16, BF16 or F32), PATH or LABEL=PATH")
     ap.add_argument("--quantized", required=True, action="append", help="quantized GGUF; repeat for several")
@@ -765,6 +942,8 @@ def build_parser():
     ap.add_argument("--kl", action="store_true", help="also report KL divergence against the reference")
     ap.add_argument("--logits-dir", help="where the reference logits file goes (default: the out-dir)")
     ap.add_argument("--keep-logits", action="store_true")
+    ap.add_argument("--share-only", action="store_true",
+                    help="retain only aggregate summary.json and print it without identifiers")
     ap.add_argument("--prompts", help="prompts file (JSONL with prompt/id/system/tag, or one prompt per line)")
     ap.add_argument("--chat-template-file", help="Jinja chat template used for every build instead of the files' own")
     ap.add_argument("--max-tokens", type=int, default=DECODE_DEFAULTS["max_tokens"])
@@ -789,20 +968,26 @@ def run_perplexity(files, rep, ref_entry, ppl_bin, logits, a, out):
                 raise LlamaError("llama-perplexity failed on %s (exit %d): %s" % (f["label"], rc, pe))
             raise LlamaError("llama-perplexity failed on %s (exit %d)" % (f["label"], rc))
         e["perplexity"] = parse_perplexity_log(log)
+        p = e["perplexity"]
+        chunks = _CHUNK_VAL_RE.findall(log)
+        if (p["n_chunks"] != a.chunks or p["n_ctx"] != a.ctx or len(chunks) != a.chunks
+                or any(int(idx) != i or not math.isfinite(float(value)) or float(value) < 1
+                       for i, (idx, value) in enumerate(chunks, 1))):
+            raise LlamaError("%s scored %d chunks. Expected %d consecutive chunks at context %d. "
+                             "Check the input length and --chunks." % (
+                                 f["label"], p["chunks_scored"], a.chunks, a.ctx))
+        if (len(_FINAL_RE.findall(log)) != 1 or not math.isfinite(p["ppl"]) or p["ppl"] < 1
+                or not math.isfinite(p["ppl_se"]) or p["ppl_se"] < 0):
+            raise LlamaError("invalid or ambiguous final perplexity estimate for %s" % f["label"])
     rp = ref_entry["perplexity"]
     for b in rep["builds"]:
-        if b["perplexity"]["chunks_scored"] != rp["chunks_scored"]:
-            raise LlamaError("%s scored %d chunks but the reference scored %d, so the ratio would not be "
-                             "comparable" % (b["label"], b["perplexity"]["chunks_scored"], rp["chunks_scored"]))
-        b["ratio"] = b["perplexity"]["ppl"] / rp["ppl"] if rp["ppl"] else float("inf")
-    if rp["chunks_scored"] < a.chunks:
-        ref_entry["preflight"]["warnings"].append(
-            "The text gave only %d chunks of %d tokens, fewer than the %d asked for." % (rp["chunks_scored"],
-                                                                                        a.ctx, a.chunks))
+        b["ratio"] = b["perplexity"]["ppl"] / rp["ppl"]
 
 
 def run_kl(files, rep, ppl_bin, logits, a, out):
     rep["kl_logits"]["bytes"] = os.path.getsize(logits) if os.path.exists(logits) else None
+    if not rep["kl_logits"]["bytes"]:
+        raise LlamaError("llama-perplexity did not write reference logits")
     for f, b in zip(files[1:], rep["builds"]):
         print("kl divergence: %s" % f["label"], flush=True)
         rc, log = run_logged(perplexity_cmd(ppl_bin, f["path"], a.text, a,
@@ -811,27 +996,109 @@ def run_kl(files, rep, ppl_bin, logits, a, out):
         if rc != 0:
             raise LlamaError("llama-perplexity --kl-divergence failed on %s (exit %d)" % (f["label"], rc))
         b["kl_sections"] = parse_kl_log(log)
-        b["kl"] = kl_summary(b["kl_sections"])
+        summary = kl_summary(b["kl_sections"])
+        if (any(v is None or not math.isfinite(v) for v in summary.values())
+                or not 0 <= summary["same_top_p_percent"] <= 100):
+            raise LlamaError("incomplete or invalid KL statistics for %s" % f["label"])
+        b["kl"] = summary
+
+
+def _summary(rep):
+    """Keep only fixed keys, validated counts, numeric estimates and decisions."""
+    data = {"tool": rep["tool"], "quantcheck_version": VERSION, "share_only": True,
+            "exit_code": rep["exit_code"], "functional_checks_performed": False}
+    if rep["exit_code"] not in (EXIT_OK, EXIT_FLAGGED):
+        return data
+    data.update({"threshold": rep["settings"]["threshold"],
+                 "prompt_flags_affect_exit": rep["settings"]["fail_on_prompt_flags"],
+                 "n_prompts": rep.get("prompts", {}).get("n_prompts", 0), "builds": []})
+    for entry in [rep["reference"]] + rep["builds"]:
+        item = {"perplexity": entry["perplexity"], "warning_count": len(entry["preflight"]["warnings"])
+                + len(entry.get("notes", []))}
+        if "prompt_summary" in entry:
+            item["prompt_summary"] = {key: value for key, value in entry["prompt_summary"].items()
+                                      if key in ("cap_share", "rep6_mean", "paper_rule", "empty",
+                                                 "n_flagged", "flag_counts", "same_as_reference")}
+        if entry["role"] == "reference":
+            data["reference"] = item
+        else:
+            item.update(ratio=entry["ratio"], flagged=entry["flagged"],
+                        gate_failed=entry["gate_failed"], gates_failed=entry["gates_failed"])
+            if "kl" in entry:
+                item["kl"] = entry["kl"]
+            data["builds"].append(item)
+    return data
 
 
 def run(argv):
+    if "--share-only" not in argv:
+        return _dispatch(argv)
+    if "--help" in argv or "-h" in argv:
+        build_parser().print_help()
+        return 0
+    # Progress and error messages may include a user-supplied label or path.
+    # Only emit the explicitly selected aggregate, even if parsing failed.
+    public = {}
+    try:
+        with open(os.devnull, "w") as sink, contextlib.redirect_stdout(sink), contextlib.redirect_stderr(sink):
+            code = _dispatch(argv, public)
+    except SystemExit:
+        code = EXIT_PREFLIGHT
+    except Exception:
+        code = EXIT_LLAMA
+    if public.get("exit_code") != code:
+        public = {"tool": "quantcheck compare_fp16", "share_only": True, "exit_code": code}
+    print(json.dumps(public, allow_nan=False))
+    return code
+
+
+def _dispatch(argv, public=None):
     ap = build_parser()
     a = ap.parse_args(argv)
-    if a.threshold <= 1:
+    if not math.isfinite(a.threshold) or a.threshold <= 1:
         ap.error("--threshold must be above 1 (times the reference perplexity)")
     if a.chunks < 1 or a.ctx < 16 or a.max_tokens < 1 or a.prompt_ctx < 16:
         ap.error("--chunks and --max-tokens must be at least 1, --ctx and --prompt-ctx at least 16")
+    if a.prompts and a.max_tokens >= a.prompt_ctx:
+        ap.error("--max-tokens must leave room for prompt tokens in --prompt-ctx")
+    if a.threads is not None and a.threads < 1:
+        ap.error("--threads must be positive")
+    if (a.fail_on_prompt_flags or a.chat_template_file) and not a.prompts:
+        ap.error("--fail-on-prompt-flags and --chat-template-file require --prompts")
+    if (a.keep_logits or a.logits_dir) and not a.kl:
+        ap.error("--keep-logits and --logits-dir require --kl")
+    if a.share_only and a.keep_logits:
+        ap.error("--share-only cannot keep logits")
     out = os.path.abspath(os.path.expanduser(a.out_dir))
-    if os.path.isdir(out) and os.listdir(out):
-        print("error: --out-dir %s is not empty; choose a new folder" % out, file=sys.stderr)
+    try:
+        os.makedirs(out, mode=0o700, exist_ok=True)
+        if os.path.islink(out) or os.listdir(out):
+            raise PreflightStop("choose a new or empty output directory")
+        if not a.share_only:
+            os.mkdir(os.path.join(out, "logs"), 0o700)
+    except (OSError, PreflightStop) as exc:
+        print("error: %s" % exc, file=sys.stderr)
         return EXIT_PREFLIGHT
-    os.makedirs(os.path.join(out, "logs"), exist_ok=True)
+    try:
+        if a.share_only:
+            with tempfile.TemporaryDirectory(prefix="quantcheck-") as scratch:
+                os.mkdir(os.path.join(scratch, "logs"), 0o700)
+                code = _compare(a, scratch, public)
+            write_json(os.path.join(out, "summary.json"), public)
+            return code
+        return _compare(a, out)
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        print("error: could not complete comparison: %s" % exc, file=sys.stderr)
+        return EXIT_LLAMA
 
+
+def _compare(a, out, public=None):
     rep = {"tool": "quantcheck compare_fp16", "quantcheck_version": VERSION,
-           "created_utc": datetime.datetime.utcnow().replace(microsecond=0).isoformat() + "Z",
+           "created_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
            "host": {"system": platform.system(), "release": platform.release(), "machine": platform.machine()},
            "llama_cpp": {}, "settings": {"chunks": a.chunks, "ctx": a.ctx, "threads": a.threads, "ngl": a.ngl,
-                                         "threshold": a.threshold, "kl": a.kl, "note_above_ratio": NOTE_ABOVE},
+                                         "threshold": a.threshold, "kl": a.kl, "note_above_ratio": NOTE_ABOVE,
+                                         "fail_on_prompt_flags": a.fail_on_prompt_flags},
            "text": None, "reference": None, "builds": [], "exit_code": None}
 
     def finish(code, error=None):
@@ -839,10 +1106,13 @@ def run(argv):
         if error:
             rep["error"] = scrub(error)
             print("error: " + error, file=sys.stderr)
-        write_json(os.path.join(out, "report.json"), rep)
+        if public is not None:
+            public.update(_summary(rep))
+            return code
         if rep["reference"] is not None:
-            with open(os.path.join(out, "report.md"), "w") as f:
+            with _private_file(os.path.join(out, "report.md")) as f:
                 f.write(render_report_md(rep))
+        write_json(os.path.join(out, "report.json"), rep)
         return code
 
     try:
@@ -853,11 +1123,25 @@ def run(argv):
             if not os.path.isfile(p):
                 print("error: file not found: %s" % p, file=sys.stderr)
                 raise PreflightStop("file not found: %s" % os.path.basename(p))
-        if a.chat_template_file and not os.path.isfile(a.chat_template_file):
-            raise PreflightStop("chat template file not found: %s" % os.path.basename(a.chat_template_file))
+        inputs = {path: _input_state(path) for _, path in [ref_arg] + q_args + [(None, a.text)]}
+        template_text = None
+        if a.chat_template_file:
+            if not os.path.isfile(a.chat_template_file):
+                raise PreflightStop("chat template file not found: %s" % os.path.basename(a.chat_template_file))
+            inputs[a.chat_template_file] = _input_state(a.chat_template_file)
+            with open(a.chat_template_file, encoding="utf-8", newline="") as tf:
+                template_text = tf.read()
+            if not template_text.strip():
+                raise PreflightStop("the requested chat template is empty")
+        if not os.path.getsize(a.text):
+            raise PreflightStop("the perplexity text is empty")
         prompts = load_prompts(a.prompts) if a.prompts else None
-    except PreflightStop as e:
+    except (PreflightStop, OSError, UnicodeError) as e:
         return finish(EXIT_PREFLIGHT, str(e))
+
+    def verify_inputs():
+        if any(_input_state(path) != state for path, state in inputs.items()):
+            raise LlamaError("A model, template or text file changed during comparison. Rerun with fixed inputs.")
 
     ppl_bin = find_binary("llama-perplexity", a.llama_bin)
     srv_bin = find_binary("llama-server", a.llama_bin) if prompts else None
@@ -867,9 +1151,7 @@ def run(argv):
     rep["llama_cpp"] = {"perplexity_version": llama_version(ppl_bin),
                         "server_version": llama_version(srv_bin) if srv_bin else None}
 
-    with open(a.text, "rb") as f:
-        tb = f.read()
-    rep["text"] = {"name": os.path.basename(a.text), "sha256": hashlib.sha256(tb).hexdigest(), "bytes": len(tb)}
+    rep["text"] = {"name": os.path.basename(a.text), "sha256": sha256_file(a.text), "bytes": os.path.getsize(a.text)}
 
     # 1. Pre-flight (headers only).
     print("pre-flight: reading GGUF headers", flush=True)
@@ -878,7 +1160,7 @@ def run(argv):
         for (lab, p), label, role in zip([ref_arg] + q_args, labels, ["reference"] + ["quantized"] * len(q_args)):
             h = gguf_meta.read_header(p)
             files.append({"label": label, "role": role, "path": p, "header": h, "meta": gguf_meta.summarize(h)})
-    except gguf_meta.GGUFError as e:
+    except (ValueError, TypeError, RecursionError) as e:
         return finish(EXIT_PREFLIGHT, "could not read a GGUF header: %s" % e)
     except OSError as e:
         return finish(EXIT_PREFLIGHT, "could not read %s: %s" % (os.path.basename(e.filename or ""), e.strerror))
@@ -898,8 +1180,13 @@ def run(argv):
         rep["builds"].append({"label": f["label"], "role": "quantized", "name": os.path.basename(f["path"]),
                               "size": os.path.getsize(f["path"]), "sha256": None, "meta": f["meta"], "preflight": pf})
     print("pre-flight: hashing files", flush=True)
+    digests = set()
     for f, e in zip(files, [ref_entry] + rep["builds"]):
         e["sha256"] = sha256_file(f["path"])
+        if e["sha256"] in digests:
+            e["preflight"]["stops"].append("Two build inputs contain the same GGUF bytes.")
+            stop = True
+        digests.add(e["sha256"])
     if stop:
         return finish(EXIT_PREFLIGHT, "pre-flight stopped the comparison; see the STOP lines in report.md")
 
@@ -908,7 +1195,7 @@ def run(argv):
         n_vocab = ref["meta"]["n_vocab"] or 0
         est = kl_file_estimate(n_vocab, a.chunks, a.ctx)
         ldir = os.path.abspath(os.path.expanduser(a.logits_dir)) if a.logits_dir else out
-        os.makedirs(ldir, exist_ok=True)
+        os.makedirs(ldir, mode=0o700, exist_ok=True)
         free = shutil.disk_usage(ldir).free
         rep["kl_logits"] = {"estimate_bytes": est, "free_bytes_before": free, "kept": bool(a.keep_logits)}
         if free < est * 1.1 + (512 << 20):
@@ -916,22 +1203,31 @@ def run(argv):
                           "logits folder has %.1f GB free. Use --logits-dir on a larger disk, or fewer --chunks."
                           % (est / 1e9, free / 1e9))
         logits = os.path.join(ldir, "reference_logits.bin")
+        try:
+            with _private_file(logits) as reserve:
+                reserved = os.fstat(reserve.fileno())
+        except OSError:
+            return finish(EXIT_PREFLIGHT, "cannot create a new reference_logits.bin. Choose an unused logits directory")
 
     # 2. Perplexity, then 3. KL divergence. The logits file is removed however these end.
     try:
         try:
+            verify_inputs()
             run_perplexity(files, rep, ref_entry, ppl_bin, logits, a, out)
-        except LlamaError as e:
+            verify_inputs()
+        except (LlamaError, OSError, ValueError) as e:
             return finish(EXIT_LLAMA, str(e))
         for b in rep["builds"]:
             b["flagged"], b["wording"] = judge(b["ratio"], a.threshold, ref["meta"]["file_type"], bool(prompts))
         if logits:
             try:
                 run_kl(files, rep, ppl_bin, logits, a, out)
-            except LlamaError as e:
+                verify_inputs()
+            except (LlamaError, OSError, ValueError) as e:
                 return finish(EXIT_LLAMA, str(e))
     finally:
-        if logits and not a.keep_logits and os.path.exists(logits):
+        if (logits and not a.keep_logits and os.path.lexists(logits)
+                and os.path.samestat(reserved, os.lstat(logits))):
             os.remove(logits)
 
     # 4. Side-by-side answers.
@@ -940,22 +1236,21 @@ def run(argv):
         decode = {"temperature": DECODE_DEFAULTS["temperature"], "top_k": DECODE_DEFAULTS["top_k"],
                   "seed": a.seed, "max_tokens": a.max_tokens, "ctx": a.prompt_ctx}
         rep["prompts"] = {"n_prompts": len(prompts), "decode": decode,
-                          "chat_template_file_sha256": (sha256_file(a.chat_template_file)
-                                                        if a.chat_template_file else None),
+                          "chat_template_file_sha256": sha256_text(template_text) if template_text else None,
                           "items": [{"id": p["id"], "tag": p["tag"], "prompt_sha256": sha256_text(p["prompt"]),
                                      "system_sha256": sha256_text(p["system"]) if p.get("system") else None}
                                     for p in prompts]}
-        template_text = None
-        if a.chat_template_file:
-            with open(a.chat_template_file, encoding="utf-8") as tf:
-                template_text = tf.read()
+        if any(p.get("has_checks") for p in prompts):
+            rep["prompts"]["checks_skipped"] = True
+            print("Functional checks require a separate text_screen.py run.", file=sys.stderr)
         try:
             for f, e in zip(files, [ref_entry] + rep["builds"]):
                 print("prompts: %s" % f["label"], flush=True)
                 srv = LlamaServer(srv_bin, f["path"], os.path.join(out, "logs", "%s.server.log" % safe(f["label"])),
                                   a.prompt_ctx, a.seed, a.ngl, a.threads, a.chat_template_file)
-                srv.start()
                 try:
+                    srv.start()
+                    verify_inputs()
                     served = srv.served_template()
                     e["served_chat_template_sha256"] = sha256_text(served) if served else None
                     note = check_served_template(served, template_text or gguf_meta.chat_template(f["header"]),
@@ -963,41 +1258,58 @@ def run(argv):
                                                  os.path.join(out, "logs"), f["label"])
                     if note:
                         e.setdefault("notes", []).append(note)
+                    if template_text and (not served or served.rstrip("\r\n") != template_text.rstrip("\r\n")):
+                        raise LlamaError("the server did not apply the requested chat template")
                     for p in prompts:
                         r = srv.chat(p, decode)
+                        if not fits_context(r["prompt_tokens"], decode):
+                            raise LlamaError("insufficient context for the requested token budget")
+                        if (e is not ref_entry and
+                                e["served_chat_template_sha256"] == ref_entry["served_chat_template_sha256"]):
+                            reference = answers[(p["id"], ref_entry["label"])]
+                            if r["prompt_tokens"] != reference["prompt_tokens"]:
+                                raise LlamaError("different prompt token counts with the same served template")
                         r["features"] = answer_features(r["answer"], r["finish_reason"])
                         answers[(p["id"], f["label"])] = r
+                    verify_inputs()
                 finally:
                     srv.stop()
-        except (LlamaError, urllib.error.URLError, OSError, ValueError) as ex:
+        except (LlamaError, OSError, ValueError) as ex:
             return finish(EXIT_LLAMA, "prompt stage failed: %s" % ex)
         summarize_prompts(rep, prompts, answers)
-        with open(os.path.join(out, "answers.jsonl"), "w") as fo:
-            for p in prompts:
-                for lab in [ref_entry["label"]] + [b["label"] for b in rep["builds"]]:
-                    r = answers[(p["id"], lab)]
-                    fo.write(json.dumps({"id": p["id"], "tag": p["tag"], "build": lab, "system": p["system"],
-                                         "prompt": p["prompt"], "answer": r["answer"], "reasoning": r["reasoning"],
-                                         "finish_reason": r["finish_reason"],
-                                         "completion_tokens": r["completion_tokens"],
-                                         "features": r["features"], "flags": r.get("flags", [])},
-                                        ensure_ascii=False) + "\n")
-        with open(os.path.join(out, "side_by_side.md"), "w") as fo:
-            fo.write(render_side_by_side(rep, prompts, answers))
+        if not a.share_only:
+            path = os.path.join(out, "answers.jsonl")
+            with _private_file(path) as fo:
+                for p in prompts:
+                    for lab in [ref_entry["label"]] + [b["label"] for b in rep["builds"]]:
+                        r = answers[(p["id"], lab)]
+                        fo.write(json.dumps({"id": p["id"], "tag": p["tag"], "build": lab, "system": p["system"],
+                                             "prompt": p["prompt"], "answer": r["answer"], "reasoning": r["reasoning"],
+                                             "finish_reason": r["finish_reason"], "prompt_tokens": r["prompt_tokens"],
+                                             "completion_tokens": r["completion_tokens"],
+                                             "features": r["features"], "flags": r.get("flags", [])},
+                                            ensure_ascii=True) + "\n")
+            rep["answers_sha256"] = sha256_file(path)
+            rep["answers_count"] = len(answers)
+            with _private_file(os.path.join(out, "side_by_side.md")) as fo:
+                fo.write(render_side_by_side(rep, prompts, answers))
 
-    flagged = any(b["flagged"] for b in rep["builds"])
-    prompt_flagged = any(b.get("prompt_summary", {}).get("n_flagged") for b in rep["builds"])
-    code = EXIT_FLAGGED if (flagged or (a.fail_on_prompt_flags and prompt_flagged)) else EXIT_OK
     for b in rep["builds"]:
+        gates = ["perplexity_threshold"] if b["flagged"] else []
+        if a.fail_on_prompt_flags and b.get("prompt_summary", {}).get("n_flagged"):
+            gates.append("prompt_flags")
+        b["gates_failed"], b["gate_failed"] = gates, bool(gates)
         line = "%s: perplexity %s times the reference, %s" % (
             b["label"], fmt_ratio(b["ratio"]), "flagged (provisional)" if b["flagged"] else "not flagged (not a pass)")
         ps = b.get("prompt_summary")
         if ps is not None:
             line += ", prompt flags on %d of %d prompts" % (ps["n_flagged"], len(prompts))
+        if "prompt_flags" in gates:
+            line += ", prompt gate failed"
         print(line, flush=True)
     if prompts:
         print(PRIVACY_TEXT, flush=True)
-    return finish(code)
+    return finish(EXIT_FLAGGED if any(b["gate_failed"] for b in rep["builds"]) else EXIT_OK)
 
 
 def check_served_template(served, expected, source, log_dir, label):
@@ -1005,7 +1317,7 @@ def check_served_template(served, expected, source, log_dir, label):
     if served is None:
         return "llama-server did not report the chat template it serves."
     name = "%s.served_chat_template.jinja" % safe(label)
-    with open(os.path.join(log_dir, name), "w", encoding="utf-8") as f:
+    with _private_file(os.path.join(log_dir, name)) as f:
         f.write(served)
     if expected is not None and served != expected:
         return ("llama-server reports a chat template that differs from %s (SHA-256 %s against %s). The answers "

@@ -439,6 +439,9 @@ FAKE_SERVER = r'''#!/usr/bin/env python3
 import http.server, json, os, sys
 a = sys.argv[1:]
 port = int(a[a.index("--port") + 1]); model = os.path.basename(a[a.index("-m") + 1])
+alias = a[a.index("--alias") + 1]
+with open(a[a.index("--api-key-file") + 1]) as f:
+    authorization = "Bearer " + f.read().strip()
 m = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "map.json")))
 class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *x): pass
@@ -447,13 +450,16 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b)))
         self.end_headers(); self.wfile.write(b)
     def do_GET(self):
-        self.send({"status": "ok"} if self.path == "/health" else {"chat_template": m["template"]})
+        assert self.headers["Authorization"] == authorization
+        self.send({"status": "ok"} if self.path == "/health" else {
+            "chat_template": m["template"], "model_path": a[a.index("-m") + 1], "total_slots": 1})
     def do_POST(self):
+        assert self.headers["Authorization"] == authorization
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert req["temperature"] == 0 and req["top_k"] == 1 and req["cache_prompt"] is False
         prompt = req["messages"][-1]["content"]
         ans, fin = m["answers"].get(model, {}).get(prompt, ["Answer to: " + prompt + " " + " ".join("w%d" % i for i in range(40)), "stop"])
-        self.send({"choices": [{"message": {"content": ans}, "finish_reason": fin}],
+        self.send({"model": alias, "choices": [{"message": {"content": ans}, "finish_reason": fin}],
                    "usage": {"completion_tokens": len(ans.split()), "prompt_tokens": 5}})
 http.server.HTTPServer(("127.0.0.1", port), H).serve_forever()
 '''

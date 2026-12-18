@@ -21,6 +21,7 @@ Usage:
   intoto.py statement --run-record R --generations G --scored S --evaluator-id URI --out OUT
                       [--suite smoke_suite_v1.json] [--base-url URL] [--dataset-url URL]
   intoto.py check STATEMENT [--fetch]
+  intoto.py verify-run DIR [--model-sha256 HEX] [--fail-on-flag]
 """
 import argparse, datetime, hashlib, ipaddress, json, os, platform, re, subprocess, sys
 import urllib.parse, urllib.request
@@ -64,9 +65,16 @@ REGISTRY_PART = re.compile(r"[A-Za-z0-9._-]+(:\d+)?")
 
 # ---------------------------------------------------------------- helpers
 
+def unique_fields(pairs):
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate JSON field")
+    return obj
+
+
 def load_json(path):
-    with open(path) as f:
-        return json.load(f)
+    with open(path, encoding="utf-8") as f:
+        return json.load(f, object_pairs_hook=unique_fields)
 
 
 def read_text(path):
@@ -308,6 +316,8 @@ def record_run(tag, host=None, models_dir=None, backend=None, evalplus_version=N
         if template_sha != layers["template"]:
             raise ValueError(f"{tag}: template blob hashes to {template_sha}, manifest says {layers['template']}")
     version = ollama_api(host, "/api/version")["version"]
+    if not isinstance(version, str) or not version.strip():
+        raise ValueError("could not identify Ollama version")
     runtime = {"ollama_version": version}
     if backend:
         runtime["backend"] = backend
@@ -339,6 +349,8 @@ def changes_since(run_record, host=None, models_dir=None):
     host = normalize_host(host)
     state = server_state(run_record["tag"], host, models_dir or default_models_dir())
     out = []
+    if ollama_api(host, "/api/version").get("version") != run_record["runtime"]["ollama_version"]:
+        out.append("the Ollama version changed")
     if state["manifest_sha256"] != run_record["manifest_sha256"]:
         out.append("the tag's manifest in the store changed")
     if state["server_manifest_sha256"] != run_record["manifest_sha256"]:
@@ -400,18 +412,28 @@ def build_statement(run_record, run_record_path, generations_path, scored_path, 
 
     scored = load_json(scored_path)
     per_task = scored["per_task"]
+    if not isinstance(per_task, dict) or any(type(v) is not bool for v in per_task.values()):
+        raise ValueError("per-task scores must be booleans")
     if sorted(per_task) != sorted(suite_tasks):
         raise ValueError("scored tasks are not exactly the suite's tasks")
     if scored.get("tag") is not None and scored["tag"] != tag:
         raise ValueError(f"scored file is for {scored['tag']}, run record for {tag}")
-    if scored.get("threshold", SCREEN_THRESHOLD) != SCREEN_THRESHOLD:
+    if (type(scored.get("threshold", SCREEN_THRESHOLD)) is not int
+            or scored.get("threshold", SCREEN_THRESHOLD) != SCREEN_THRESHOLD):
         raise ValueError(f"scored threshold {scored['threshold']} is not the screen threshold {SCREEN_THRESHOLD}")
     n_tasks, n_pass = len(per_task), sum(1 for v in per_task.values() if v is True)
     passed = n_pass >= SCREEN_THRESHOLD
     for key, want in (("n_tasks", n_tasks), ("n_pass", n_pass), ("passed", passed)):
-        if scored.get(key) is not None and scored[key] != want:
+        if key in scored and (type(scored[key]) is not type(want) or scored[key] != want):
             raise ValueError(f"scored {key} {scored[key]!r} disagrees with its per-task results ({want!r})")
-    gen_ids = [json.loads(l)["task_id"] for l in read_text(generations_path).splitlines() if l.strip()]
+    with open(generations_path, encoding="utf-8") as generations:
+        gen_ids = []
+        for line in generations:
+            if line.strip():
+                generation = json.loads(line, object_pairs_hook=unique_fields)
+                if not isinstance(generation.get("solution"), str):
+                    raise ValueError("expected a text solution for every generation")
+                gen_ids.append(generation["task_id"])
     if sorted(gen_ids) != sorted(suite_tasks):
         raise ValueError("generations are not exactly the suite's tasks")
 
@@ -596,6 +618,73 @@ def fetch_problems(st, timeout=120):
     return p
 
 
+def verify_run(directory, model_sha256=None):
+    """Rebuild a QuantCheck screen from local files. Never fetch links or run generated code."""
+    def local(name):
+        path = os.path.join(directory, name)
+        if os.path.islink(path) or not os.path.isfile(path):
+            raise ValueError(f"expected a regular file: {name}")
+        return path
+
+    statement = load_json(local("statement.json"))
+    problems = check_statement(statement)
+    if problems:
+        raise ValueError("invalid statement: " + problems[0])
+    run_path = local("run_record.json")
+    record = load_json(run_path)
+    scored_path = local("scored.json")
+    score = load_json(scored_path)
+    if record["suite_sha256"] != SUITE_SHA256 or record["suite"] != SUITE_FILE:
+        raise ValueError("expected the released QuantCheck smoke suite")
+    if record["decode"] != DECODE:
+        raise ValueError("unexpected screen decoding settings")
+    if "scorer_self_test" in score and score["scorer_self_test"] != "15 of 15 reference solutions passed":
+        raise ValueError("unsuccessful scorer self-test")
+    version = record["runtime"]["ollama_version"]
+    if not isinstance(version, str) or not version.strip():
+        raise ValueError("missing Ollama version")
+    if record["harness"]["name"] != "quantcheck":
+        raise ValueError("unexpected screening harness")
+    if any(k not in score for k in ("n_pass", "n_tasks", "threshold", "passed")):
+        raise ValueError("incomplete screen totals")
+    if score["tag"] != record["tag"] or score["suite"] != SUITE_FILE:
+        raise ValueError("mismatched tag or suite")
+    for key in ("model_sha256", "manifest_sha256", "template_served_by_runtime_sha256"):
+        if not SHA256_HEX.fullmatch(record[key]):
+            raise ValueError(f"invalid {key}")
+    if model_sha256 is not None and model_sha256 != record["model_sha256"]:
+        raise ValueError("model digest differs from the requested model")
+    template = record.get("template_sha256")
+    if template is not None and template != record["template_served_by_runtime_sha256"]:
+        raise ValueError("different served template")
+    if record.get("manifest_listed_by_server", True) is not True:
+        raise ValueError("manifest was not confirmed by the server")
+    evidence = statement["predicate"]["evidence"]
+    if not isinstance(evidence, list):
+        raise ValueError("missing list of evidence")
+    # URLs describe where the producer hosted the files. Never use them to choose paths.
+    for desc in evidence:
+        desc.pop("downloadLocation", None)
+    statement["predicate"]["dataset"].pop("downloadLocation", None)
+    rebuilt = build_statement(
+        record, run_path, local("generations.jsonl"), scored_path,
+        statement["predicate"]["evaluator"]["id"],
+        served_template_path=None if template else local("served_template.txt"))
+    rebuilt["predicate"]["dataset"].pop("downloadLocation", None)
+    if rebuilt != statement:
+        raise ValueError("claim, identity or evidence differs from the local files")
+    n = rebuilt["predicate"]["sampleSize"]
+    solved = sum(score["per_task"].values())
+    passed = solved >= SCREEN_THRESHOLD
+    return {"schema_version": 1, "score_source": "recorded_per_task",
+            "model_sha256": record["model_sha256"], "manifest_sha256": record["manifest_sha256"],
+            "recorded_at_utc": record["recorded_at_utc"], "ollama_version": version,
+            "served_template_sha256": record["template_served_by_runtime_sha256"],
+            "n_tasks": n, "n_pass": solved, "threshold": SCREEN_THRESHOLD,
+            "decision": "screen_passed" if passed else "review_required",
+            "authenticated": False, "rescored": False}
+
+
 # ---------------------------------------------------------------- command line
 
 def main(argv=None):
@@ -619,7 +708,20 @@ def main(argv=None):
     c = sub.add_parser("check", help="check a Statement against eval-result v0.1")
     c.add_argument("statement")
     c.add_argument("--fetch", action="store_true", help="also download linked files and compare digests")
+    v = sub.add_parser("verify-run", help="check a local QuantCheck screen and its recorded verdict offline")
+    v.add_argument("directory")
+    v.add_argument("--model-sha256", help="require this exact model-layer digest (64 lowercase hex digits)")
+    v.add_argument("--fail-on-flag", action="store_true", help="exit 3 for a consistent but flagged screen")
     a = ap.parse_args(argv)
+
+    if a.cmd == "verify-run":
+        try:
+            summary = verify_run(a.directory, a.model_sha256)
+        except (OSError, KeyError, ValueError, TypeError, IndexError, AttributeError, RecursionError) as exc:
+            print(f"Cannot verify screen: {exc}", file=sys.stderr)
+            return 1
+        print(json.dumps(summary, sort_keys=True))
+        return 3 if a.fail_on_flag and summary["decision"] == "review_required" else 0
 
     if a.cmd == "record":
         ev, extra = None, {}

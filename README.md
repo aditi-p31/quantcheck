@@ -2,33 +2,69 @@
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24211655.svg)](https://doi.org/10.5281/zenodo.24211655)
 
-Functional acceptance testing for quantized LLM artifacts (GGUF files served
-through Ollama), and the full audit dataset behind the paper:
+Check a quantized model before releasing it. Run one local model, compare a new build with an incumbent, or review recorded answers on a machine without a GPU.
 
-> **Broken on Arrival: Non-Functional Quantized LLM Artifacts in Public Model
-> Registries and How to Catch Them.** Aditi Patodiya, 2026.
-> [arXiv:2609.05881](https://arxiv.org/abs/2609.05881)
+| Start here | What you get |
+|---|---|
+| [Text and chat](examples/text/README.md) | Test a single GGUF or an answer export against product-specific checks. Compare by task, save a private record and export JUnit. |
+| [Code models](#quick-start-with-a-local-code-model) | Run the 15-task Python screen through Ollama and EvalPlus, or verify archived evidence offline. |
+| [GGUF comparison](#checking-any-gguf-before-you-ship) | Compare perplexity, optionally KL divergence and prompt behavior against a full-precision reference. |
 
-quantcheck tells you whether a quantized model file still does its job. It runs a
-fixed 15-task Python screen through Ollama (about 30 s of generation per tag on one
-consumer GPU), scores the answers with EvalPlus, and compares the score with the
-same model at higher precision. In the paper's census it flagged all seven
-non-functional official Ollama tags, and none of 66 sampled tags it passed was
-non-functional.
+**Try a regression in seconds.** From a checkout with Python 3.9 or newer, run
 
-For any other GGUF model, chat models included, `harness/compare_fp16.py`
-compares quantized builds with their fp16 reference through llama.cpp: a
-perplexity ratio, optional KL divergence, and side-by-side answers to your own
-prompts. See [Checking any GGUF before you ship](#checking-any-gguf-before-you-ship).
-
-## Quick start: test one tag
-
+```sh
+python3 examples/text/demo.py
 ```
-python3 -m venv .venv && .venv/bin/pip install evalplus==0.3.1
-echo '{"artifacts": [{"tag": "qwen2.5-coder:3b-instruct-q3_K_M"}]}' > one.json
-.venv/bin/python harness/audit.py --inventory one.json --results-dir my-results
-.venv/bin/python rerun-2026-10/scripts/rescore_census.py my-results my-results/scored.jsonl 1
+
+Both synthetic builds pass two of three tasks. One previously passing task fails and another recovers. The example verifies that the optional regression gate catches this change even when totals stay flat. No model or downloads are needed.
+
+This repository includes the audit dataset behind [*Broken on Arrival: Non-Functional Quantized LLM Artifacts in Public Model Registries and How to Catch Them*](https://arxiv.org/abs/2609.05881), Aditi Patodiya, 2026. In the paper's census, the code screen flagged all seven non-functional official Ollama tags. None of the 66 sampled tags that passed was non-functional. The new text tasks are engineering examples and have no calibrated pass rate.
+
+## Quick start with a local code model
+
+**Try the archived screen offline.** From the repository root with Python 3.9+
+run this command. It needs no model, network access or extra packages.
+
+```sh
+python3 harness/intoto.py verify-run examples/intoto/qwen2.5-coder-3b-instruct-q2_K
 ```
+
+Expected result for the archived build is `review_required`, 0 of 15 solved.
+The command verifies the evidence digests, matches task IDs against the
+released suite and recomputes the decision from recorded booleans. It never
+runs generated code or follows links. The files are self-attested. This check
+cannot authenticate the producer, independently score solutions or establish
+the current state of a registry tag.
+
+- For a CI check add `--model-sha256 HEX` with the expected 64 lowercase
+  hex digits from an independent source, plus `--fail-on-flag`. Use the
+  model layer digest, distinct from the manifest digest.
+- A valid record exits 0 by default. With the flag, a score below 9 returns
+  3. Exit 1 means verification failed. Exit 2 indicates a usage error.
+- To compare saved manifests against seven historical model layers, see the
+  [offline digest examples](examples/digests/README.md). A changed digest
+  is a reason to screen again. A match alone cannot establish quality.
+
+**Screen your own tag.** For a new screen use an isolated test environment with a running local Ollama server. EvalPlus
+executes model-generated programs. Keep credentials and private files out of
+the test environment. Use a fresh output folder. The screen stops the
+selected model after generation and keeps the installed model files.
+Choose a tag already installed there. Replace the evaluator URL with your own.
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install evalplus==0.3.1
+.venv/bin/python harness/screen_intoto.py --tag qwen2.5-coder:3b-instruct-q3_K_M \
+    --out-dir my-first-record --evaluator-id https://github.com/YOUR-NAME --fail-on-flag
+```
+
+With this option, exit 0 means the screen passed, and exit 3 means the
+record is valid but the score was below threshold. Treat any other nonzero
+exit as an incomplete or invalid run. Without the option, a valid flagged
+record still exits 0. Check the score against a higher-precision reference
+before acting. Add `--pull` only if you want to fetch or update the model.
+The [batch runner](#smoke-test-an-artifact-yourself) keeps installed models
+by default and requires a separate results directory.
 
 The screen flags a tag that solves fewer than 9 of the 15 tasks (see
 [Smoke-test an artifact yourself](#smoke-test-an-artifact-yourself) for how to
@@ -48,24 +84,26 @@ a CI job can check what was screened without reading quantcheck's own files.
 ```
 .venv/bin/python harness/screen_intoto.py --tag qwen2.5-coder:3b-instruct-q3_K_M \
     --out-dir my-record --evaluator-id https://github.com/YOUR-NAME
-.venv/bin/python harness/intoto.py check my-record/statement.json
+.venv/bin/python harness/intoto.py verify-run my-record --fail-on-flag
 ```
 
 The run record is written before generation starts. It holds the manifest,
 model and chat-template digests from the local Ollama store, each checked
 against its blob and against the manifest the running server lists, the template
 the server serves, and the HumanEval+ data version. The server must run on the
-same machine. The script stops without a record if the server serves a
-different template than the tag's own, or if the tag or template changes during
+same machine. The script stops without a final statement if the server serves a
+different template than the tag's own, or if the tag, runtime version or template changes during
 the run. Before generating, it scores the 15 reference solutions and stops
 unless all of them pass, because a broken scoring setup fails every task
 silently. On macOS, EvalPlus cannot set its memory limit, which causes exactly
 that, so the script sets `EVALPLUS_MAX_MEMORY_BYTES=-1` there unless you set it
 yourself. It then generates with `harness/audit.py` and scores with the
-corrected scorer used for the paper. The output folder holds `run_record.json`,
+current batch scorer. After an interruption use a fresh output directory.
+The output folder includes `audit_record.json`, `run_record.json`,
 `generations.jsonl`, `scored.json` and `statement.json`. Add `--pull` to pull the tag first, and `--base-url` with the
 address where you will publish the files to put download links in the record.
-`intoto.py check --fetch` also downloads each linked file except the model blob
+The separate `intoto.py check STATEMENT` checks structure only.
+Use `check STATEMENT --fetch` only for trusted URLs. It downloads each linked file except the model blob
 (the subject digest pins that) and compares its digest. Records are unsigned. Sign them with in-toto or sigstore tooling if you
 need that.
 
@@ -94,7 +132,9 @@ It runs four stages in order.
 1. **Pre-flight.** It reads the GGUF headers only. It stops unless the
    reference is unquantized (F16, BF16 or F32) and each build has the same
    architecture, tensor shapes and tokenizer, because perplexity is only
-   comparable on the same vocabulary. It reports each file's chat template and
+   comparable on the same vocabulary. A change to tokenizer normalization stops
+   the run. A difference in the end-of-sequence token ID alone raises a warning.
+   It reports each file's chat template and
    any importance-matrix (imatrix) keys. It cannot tell a fine-tune from its
    base model when their shapes and tokenizer match, so give it the right pair.
 2. **Perplexity.** It runs `llama-perplexity` on every file with the same text
@@ -113,12 +153,15 @@ It runs four stages in order.
    statistic in `harness/audit.py`), and an answer under a fifth of the
    reference's length when the reference's has at least 25 words. No model
    grades the answers.
-   The answers come from llama-server's rendering of the chat template. The tool
+   Each prompt plus the full requested generation budget must fit within
+   `--prompt-ctx`. The answers come from llama-server's rendering of the chat template. The tool
    saves the template the server reports and notes when it differs from the
    file's own. An app that formats its prompts itself may get different answers. Prompts are JSONL (`prompt`, and optional `id`,
    `system` and `tag`) or plain text with one prompt per line. Prompts tagged
    `safety` come first in the report. An example is
    [`examples/compare/prompts_wellbeing_example.jsonl`](examples/compare/prompts_wellbeing_example.jsonl).
+
+Use `--share-only` to keep only a summary of measurements and return status. It omits the file labels, paths, digests, prompts and responses. This mode discards the temporary evidence and cannot be combined with `--keep-logits`. Keep normal reports private when you need an audit trail. In normal mode, `answers_sha256` and `answers_count` identify the generated answer export when prompts are supplied. You can [grade those replies](examples/text/README.md#test-your-own-service-without-moving-data) against explicit checks.
 
 `report.json` and `report.md` hold the file hashes, the text's SHA-256, the
 llama.cpp version, the settings, the pre-flight results, perplexity, KL and flag
@@ -129,7 +172,10 @@ folder shown as `~` (folder and file names below it remain). The exit code is 0
 when no build is flagged, 1 when one is, 2 when the pre-flight stops or an
 argument is wrong, and 3 when llama.cpp fails. Prompt flags change the exit code
 only with `--fail-on-prompt-flags`, because their rules were measured on code
-models. The tool takes file paths. The GGUF behind an Ollama tag is the `FROM
+models. In completed JSON reports, `flagged` refers to perplexity alone.
+Use each build's `gate_failed` and `gates_failed` for the combined decision
+and its reasons (`perplexity_threshold` or `prompt_flags`). The tool takes
+file paths. The GGUF behind an Ollama tag is the `FROM
 .../blobs/...` path printed by `ollama show --modelfile TAG`.
 
 **What a flag means.** In the paper, on WikiText-2, the five measured
@@ -364,7 +410,7 @@ scripts that run from a clean checkout. See
 
 | Path | Contents |
 |---|---|
-| `harness/` | The census pipeline: pull an artifact, run the smoke suite, record output statistics, score with EvalPlus, delete the model to bound disk use |
+| `harness/` | Smoke screens, offline evidence checks and census generation with opt-in cleanup |
 | `harness/compare_fp16.py`, `harness/gguf_meta.py` | Compare quantized GGUF builds with their fp16 or bf16 reference through llama.cpp, and read GGUF headers (v3.6; see [Checking any GGUF before you ship](#checking-any-gguf-before-you-ship)) |
 | `examples/compare/` | An example prompts file and the reports of one real comparison run (v3.6) |
 | `smoke_suite_v1.json` | The 15 smoke tasks (HumanEval+ task ids) and the tuning record |
@@ -777,66 +823,83 @@ not recorded.
 
 ## Smoke-test an artifact yourself
 
-Requirements: Python 3.9+, [Ollama](https://ollama.com) serving locally (the
-study pinned v0.32.6), and [EvalPlus](https://github.com/evalplus/evalplus)
-0.3.1, which supplies the task prompts as well as the scorer. A virtual
-environment keeps the EvalPlus executables next to the interpreter:
+Use the [quick start](#quick-start-with-a-local-code-model) for a single
+local tag, a scorer self-test and an in-toto record. For a batch in the
+census format, use the two commands below. Both paths stop a model after
+generation and keep installed model tags by default.
 
-```
+Use Python 3.9+, local [Ollama](https://ollama.com) (the study used
+v0.32.6), and [EvalPlus](https://github.com/evalplus/evalplus) 0.3.1.
+**EvalPlus executes generated programs.** Run in a disposable environment
+without private files or credentials. A Python virtual environment keeps
+executables together but provides no isolation from the host.
+
+```sh
 python3 -m venv .venv && .venv/bin/pip install evalplus==0.3.1
 .venv/bin/python harness/audit.py --only qwen2.5-coder:3b-instruct-q3_K_M --results-dir my-results
 .venv/bin/python rerun-2026-10/scripts/rescore_census.py my-results my-results/scored.jsonl 1
 ```
 
-`harness/audit.py` runs `ollama pull` for each selected inventory entry,
-sends the 15 suite tasks to Ollama's `/api/chat` (temperature 0, seed 42,
-context 2,048, at most 768 new tokens), and writes the generations to
-`<results-dir>/transcripts/` and one record per artifact, with the per-task
-output statistics (6-gram repetition score, prompt echo, whether generation hit
-the token cap, presence of a function definition), to
-`<results-dir>/audit_results.jsonl`. The repetition score (`rep6_share`,
-averaged as `rep6_share_mean`) is six times the count of the most frequent
-word 6-gram divided by the word count (`harness/audit.py` lines 40 to 51);
-despite the field name it is not a share and can exceed 1. The script then
-stops and removes the model (`--keep-model` keeps it). Notes:
+### Generate transcripts
 
-- `--only` selects a tag from `inventory_candidates.json`. To test another
-  tag, pass `--inventory FILE` with `{"artifacts": [{"tag": "..."}]}`.
-- Runs are resumable: tags already in the results directory's
-  `audit_results.jsonl` are skipped. Without `--results-dir` the script
-  writes to this repository's `results/`, where every census tag is already
-  recorded, so nothing runs.
-- Entries whose tag starts with `hf:` are skipped; Hugging Face files were
-  run with `harness/hf_audit.py` (pod paths) or `rerun-2026-10/scripts/run_entries.py`.
-- `--task-file heldout_49.json` runs the 49 miss-audit tasks instead.
-- `OLLAMA_BIN` (default `ollama`) and `OLLAMA_HOST` (a full URL, default
-  `http://127.0.0.1:11434`) configure the runtime.
+- Keep `--only` for one tag in `inventory_candidates.json`. Omitting it
+  selects the whole inventory and can download many models. `--limit N`
+  caps the tags attempted, counting pulls even on cache hits. To use a
+  different inventory, pass `--inventory FILE` with
+  `{"artifacts": [{"tag": "..."}]}`. The batch CLI skips `hf:` entries.
+- A missing tag is pulled automatically unless the entry sets `"no_pull": true`.
+  Installed tags are reused. Pass `--refresh` to request a new pull of an
+  installed tag, which can update the local copy. `--keep-model` remains
+  accepted. `--remove-model` removes only a tag that the CLI found absent
+  and pulled itself, after successful generation or verified transcript
+  reuse and a final identity check. A future run may need to pull it again.
+  These safeguards cover `audit.py` and the single-tag quick start. Older
+  study scripts can still invoke explicit model removal.
+- Supply a dedicated `--results-dir` outside the bundled `results/`.
+  Use one writer at a time. The CLI appends attempts to
+  `audit_results.jsonl` and saves completed generations in `transcripts/`.
+  It reuses the last successful attempt only if the latest row is complete,
+  the transcript checksum and tasks agree, and the manifest, served template,
+  Ollama version, harness and requests still match. A failed attempt retries
+  on the next run. Use a fresh directory after a hardware or backend change,
+  or to force a new measurement.
+- The default 15 prompts use `/api/chat` with temperature 0, seed 42,
+  context 2,048 and a 768-token cap. `--task-file heldout_49.json` selects
+  the separate miss-audit tasks. Set `OLLAMA_BIN` (default `ollama`) and
+  `OLLAMA_HOST` (default `http://127.0.0.1:11434`) for a different runtime.
+- Per-task statistics cover prompt echo, truncation, function headers and
+  repetition. `rep6_share` is six times the maximum frequency of a word
+  6-gram divided by word count for outputs with at least 12 words, zero
+  otherwise. Its average `rep6_share_mean` can exceed one.
 
-Scoring: `rerun-2026-10/scripts/rescore_census.py RESULTS_DIR OUT.jsonl [workers]`
-scores every transcript in `RESULTS_DIR` with the EvalPlus executables found
-next to the Python interpreter, and writes per-task pass/fail and `n_pass`.
-`harness/score_smoke.py`, the census scorer, scores only this repository's
-`results/` directory, skips tags already in `results/audit_scored.jsonl`,
-and finds EvalPlus through `EVALPLUS_BIN` (default `~/Library/Python/3.9/bin`).
-HumanEval/15's strengthened tests are slow and can exceed EvalPlus's time
-limit when scoring runs in parallel, so use one worker; scores are lower
-bounds.
+### Score and interpret a batch
 
-Reading the score: on the tuning set every healthy configuration passes 15
-of 15. The screen flags an artifact below 9 of 15 (stage one), then compares
-it with its group baseline, the median score of the same model variant (the
-registry tag without its quantization suffix, for example
-`mistral:7b-instruct-v0.2`) at q6_K, q8_0 or fp16 (stage two). A suspect
-scores at most 2 of 15 in a group whose baseline is at least 8; the census
-baselines, from the serial scores, are in the `regroup.baselines` block of
-`rerun-2026-10/serial/numbers_regroup.json`.
-A low score says an artifact does not work, not why. Attributing a cause
-needs the rebuild comparison below.
+`rescore_census.py RESULTS_DIR OUT.jsonl [workers]` reads the latest attempt
+per tag and, for archived data, per source file and condition. Use a fresh
+output path when upgrading. It verifies transcript identity and task
+coverage for new runs, supports historical 15-, 49- and 164-task records,
+and checks the pending tasks' canonical solutions before scoring. The
+summary has one row per successfully scored input and condition. Failed or incomplete scores are excluded and cause
+a nonzero exit. Check the exit status before using the summary. Missing
+historical HF downloads are reported as skips. Use the default one worker
+to reduce timeout noise on HumanEval/15. Scores remain lower bounds.
+
+The output gives per-task results and `n_pass`. For the original 15-task
+suite, fewer than 9 passes triggers review. Compare the result with the
+median score of the same model variant at q6_K, q8_0 or fp16. A tag at 2 or
+fewer passes with a baseline of at least 8 merits investigation. The
+historical baselines are in `regroup.baselines` in
+`rerun-2026-10/serial/numbers_regroup.json`. A low score alone cannot
+identify the cause. Confirm it on a larger suite before making a release
+decision.
 
 ## Rebuild, calibrate and compare
 
-`rerun-2026-10/scripts/` holds the scripts exactly as they ran on the pod.
-They hardcode pod paths (`/root/p2`, `/root/p2/run`, `/workspace/p2rerun`, `/workspace/p2tpl`,
+For the archived study use the [pre-update scripts](https://github.com/aditi-p31/quantcheck/tree/63c97d8da3df7e691f41b987fe60928414e68a9c/rerun-2026-10/scripts).
+This checkout updates the scorer, resume behavior and model retention.
+The historical `scorer_loop.sh` can print `SCORER_DONE` even after errors.
+Use the scoring command directly for CI and check its exit status.
+Several study scripts hardcode pod paths (`/root/p2`, `/root/p2/run`, `/workspace/p2rerun`, `/workspace/p2tpl`,
 Ollama at `/root/p2/ollama/bin/ollama`); adjust these before reuse. The
 underlying steps, with llama.cpp v0.7.0:
 

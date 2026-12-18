@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "source_revision": "63c97d8da3df7e691f41b987fe60928414e68a9c",
+  "data_attribution": "Aditi Patodiya (2026), Broken on Arrival, https://arxiv.org/abs/2609.05881v3",
+  "license": "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)",
+  "transformation": "Joined suspects to artifacts by tag. Selected model-layer SHA-256 and two HumanEval+ counts.",
+  "sources": [
+    {
+      "url": "https://github.com/aditi-p31/quantcheck/blob/63c97d8da3df7e691f41b987fe60928414e68a9c/rerun-2026-10/serial/census_digests.json",
+      "sha256": "210dfbe1fc7a627f47c0a3720c662a341ea34d98d0fa1d4cf7908c49bbd003b4"
+    },
+    {
+      "url": "https://github.com/aditi-p31/quantcheck/blob/63c97d8da3df7e691f41b987fe60928414e68a9c/rerun-2026-10/serial/numbers_regroup.json",
+      "sha256": "a763103470d7f29aa86334b4b15b1f9b3c9e82e2c0063b39a512234462b72382"
+    }
+  ],
+  "census_date": "2026-08-12",
+  "runtime": {
+    "ollama_version": "0.32.6",
+    "gpu": "NVIDIA GeForce RTX 4090",
+    "library": "CUDA",
+    "driver": "13.0",
+    "llama_cpp_build": "96278e39f"
+  },
+  "scope": "Historical suspects only. No current performance, authenticity or corruption verdict.",
+  "rows": [
+    {
+      "tag": "llama3.2:1b-instruct-q2_K",
+      "model_digest": "sha256:d1ede02a2111e30c0585383c5702933a07f1d6d7cb9e5727ae41d48e3885d1f3",
+      "historical_solved_of_15": 0,
+      "historical_solved_of_164": 0
+    },
+    {
+      "tag": "llama3.2:1b-instruct-q3_K_S",
+      "model_digest": "sha256:81881dcc12ece016e1aca828677376b0a772cd296aff2b6dd3a8505b5bd9cb31",
+      "historical_solved_of_15": 2,
+      "historical_solved_of_164": 6
+    },
+    {
+      "tag": "phi3.5:3.8b-mini-instruct-q2_K",
+      "model_digest": "sha256:54d47caa8bf30afce66f6945667b03df2df4deb94711c21d854706481c9c4c4b",
+      "historical_solved_of_15": 0,
+      "historical_solved_of_164": 0
+    },
+    {
+      "tag": "qwen2.5-coder:3b-instruct-q2_K",
+      "model_digest": "sha256:14c4247b8ce438992cf4fb41d5461ff9d3730a561345c47a224d21ea90f8545e",
+      "historical_solved_of_15": 0,
+      "historical_solved_of_164": 0
+    },
+    {
+      "tag": "qwen2.5-coder:3b-instruct-q3_K_L",
+      "model_digest": "sha256:7a88dc11faae61e335bc9993f57f056a63eeb9d82b76ea6a8021f5657365d7c2",
+      "historical_solved_of_15": 0,
+      "historical_solved_of_164": 0
+    },
+    {
+      "tag": "qwen2.5-coder:3b-instruct-q3_K_M",
+      "model_digest": "sha256:9bb5d28b842a91987a4d0c9a0616a69a3f031bcf535817c1f901639d1949a2ab",
+      "historical_solved_of_15": 0,
+      "historical_solved_of_164": 0
+    },
+    {
+      "tag": "qwen2.5-coder:3b-instruct-q3_K_S",
+      "model_digest": "sha256:81d167af7fa3dc4e7eb361fc6df220638eb0f0783c49d317f5c4a3f8f94380d9",
+      "historical_solved_of_15": 0,
+      "historical_solved_of_164": 0
+    }
+  ]
+}

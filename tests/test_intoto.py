@@ -318,7 +318,7 @@ class FakeOllama:
                     name = fake.state.get("listed_name") or intoto.short_name(fake.tag)
                     self._send({"models": [{"name": name, "digest": digest}]})
                 else:
-                    self._send({"version": "0.0.0-test"})
+                    self._send({"version": fake.state.get("version", "0.0.0-test")})
 
             def do_POST(self):
                 self.rfile.read(int(self.headers.get("Content-Length", 0)))
@@ -485,7 +485,7 @@ class ScreenWrapper(unittest.TestCase):
         mod = types.SimpleNamespace(SUITE=SUITE, OLLAMA_BIN="ollama", audit_one=audit_one)
         return mod
 
-    def run_screen(self, audit, solved=10, scorer_works=True):
+    def run_screen(self, audit, solved=10, scorer_works=True, fail_on_flag=False):
         def score(path, tasks):
             if os.path.basename(path) == "reference_solutions.jsonl":
                 self.calls.append(("self_test", path))
@@ -496,12 +496,13 @@ class ScreenWrapper(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             return screen_intoto.run_screen(self.o.tag, self.out.name, "https://example.org/me", self.o.host,
                                             self.o.store, "Metal", None, audit, score, tasks,
-                                            "0.3.1", {"humaneval_plus_version": "v0.1.10"})
+                                            "0.3.1", {"humaneval_plus_version": "v0.1.10"}, fail_on_flag=fail_on_flag)
 
     def test_full_run(self):
         self.assertEqual(self.run_screen(self.fake_audit()), 0)
         self.assertEqual([c[0] for c in self.calls], ["self_test", "audit_one", "score"])
         self.assertEqual(self.calls[1], ("audit_one", {"tag": self.o.tag, "no_pull": True}, True))
+        self.assertEqual(intoto.verify_run(self.out.name)["decision"], "screen_passed")
         out = self.out.name
         self.assertFalse(os.path.exists(os.path.join(out, "work")), "work folder must be removed")
         st = load_json(os.path.join(out, "statement.json"))
@@ -516,9 +517,26 @@ class ScreenWrapper(unittest.TestCase):
                          intoto.sha256_file(os.path.join(out, "run_record.json")))
 
     def test_flagged_run(self):
-        self.run_screen(self.fake_audit(), solved=8)
+        self.assertEqual(self.run_screen(self.fake_audit(), solved=8), 0)
+        self.assertEqual(intoto.verify_run(self.out.name)["decision"], "review_required")
         st = load_json(os.path.join(self.out.name, "statement.json"))
         self.assertFalse(st["predicate"]["claims"][0]["passed"])
+
+    def test_opt_in_flag(self):
+        self.assertEqual(self.run_screen(self.fake_audit(), solved=8, fail_on_flag=True), 3)
+        self.assertFalse(load_json(os.path.join(self.out.name, "scored.json"))["passed"])
+
+    def test_at_threshold(self):
+        self.assertEqual(self.run_screen(self.fake_audit(), solved=9, fail_on_flag=True), 0)
+
+    def test_unrelated_work_survives(self):
+        folder = os.path.join(self.out.name, "work")
+        os.mkdir(folder)
+        path = os.path.join(folder, "mine.txt")
+        write_text(path, "keep me")
+        self.assertEqual(self.run_screen(self.fake_audit()), 0)
+        self.assertEqual(read_text(path), "keep me")
+        self.assertFalse(any(n.startswith(".quantcheck-") for n in os.listdir(self.out.name)))
 
     def test_change_during_run_aborts(self):
         audit = self.fake_audit(mutate_during_run=lambda: self.o.state.update(template="swapped"))
@@ -526,6 +544,19 @@ class ScreenWrapper(unittest.TestCase):
             self.run_screen(audit)
         self.assertFalse(os.path.exists(os.path.join(self.out.name, "statement.json")))
         self.assertFalse(os.path.exists(os.path.join(self.out.name, "work")))
+
+    def test_runtime_change_aborts(self):
+        audit = self.fake_audit(mutate_during_run=lambda: self.o.state.update(version="different"))
+        with self.assertRaisesRegex(screen_intoto.ScreenError, "Ollama version changed"):
+            self.run_screen(audit)
+        self.assertFalse(os.path.exists(os.path.join(self.out.name, "statement.json")))
+
+    def test_custom_suite_aborts_early(self):
+        from unittest.mock import patch
+        with patch.object(intoto, "SUITE_SHA256", "0" * 64):
+            with self.assertRaisesRegex(screen_intoto.ScreenError, "released smoke suite"):
+                self.run_screen(self.fake_audit())
+        self.assertEqual(self.calls, [])
 
     def test_broken_scorer_stops_before_generation(self):
         with self.assertRaisesRegex(screen_intoto.ScreenError, "scorer self-test failed: 0 of 15"):
@@ -538,6 +569,14 @@ class ScreenWrapper(unittest.TestCase):
         self.o.state["template"] = "not the tag's template"
         with self.assertRaisesRegex(screen_intoto.ScreenError, "different chat template"):
             self.run_screen(self.fake_audit())
+        self.assertEqual(self.calls, [])
+
+    def test_partial_run_is_preserved(self):
+        old = os.path.join(self.out.name, "scored.json")
+        write_text(old, "unfinished")
+        with self.assertRaisesRegex(screen_intoto.ScreenError, "scored.json"):
+            self.run_screen(self.fake_audit())
+        self.assertEqual(read_text(old), "unfinished")
         self.assertEqual(self.calls, [])
 
     def test_refuses_existing_statement(self):
@@ -565,9 +604,14 @@ class ScreenWithoutTemplateLayer(ScreenWrapper):
 
     def test_full_run(self):
         self.assertEqual(self.run_screen(self.fake_audit()), 0)
+        self.assertEqual(intoto.verify_run(self.out.name)["decision"], "screen_passed")
         out = self.out.name
         served = os.path.join(out, "served_template.txt")
         self.assertEqual(read_text(served), FakeOllama.TEMPLATE)
+        write_text(served, "changed")
+        with self.assertRaisesRegex(ValueError, "served template"):
+            intoto.verify_run(out)
+        write_text(served, FakeOllama.TEMPLATE)
         st = load_json(os.path.join(out, "statement.json"))
         ev = st["predicate"]["evidence"][1]
         self.assertEqual(ev["mediaType"], "text/plain")
