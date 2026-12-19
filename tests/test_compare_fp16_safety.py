@@ -132,6 +132,35 @@ class ProtocolTests(fixtures.TempDirCase):
     def server(self):
         return cf.LlamaServer("fixture", self.gguf("test.gguf"), os.path.join(self.tmp, "test.log"), 4096, 42)
 
+    def mock_chat_server(self):
+        srv = self.server()
+        srv.proc = Mock()
+        srv.proc.poll.return_value = None
+        srv.base = "http://127.0.0.1:9000"
+        return srv
+
+    def test_chat_response_ids_optional_and_scoped_to_server(self):
+        expected = cf._chat_answer(response(), cf.DECODE_DEFAULTS)
+        fresh = ({"id": "first"}, {"id": "second"})
+        for fields in (({}, {}), fresh, fresh):
+            srv = self.mock_chat_server()
+            with patch.object(cf, "_http", side_effect=[dict(response(), **f) for f in fields]):
+                for prompt in ("one", "two"):
+                    self.assertEqual(srv.chat({"prompt": prompt}, cf.DECODE_DEFAULTS), expected)
+
+    def test_chat_response_ids_reject_reuse_changes_and_invalid_values(self):
+        first = {"id": "first"}
+        cases = [(first, first), (first, {"id": "second"}, first), (first, {}), ({}, first)]
+        cases.extend(({"id": v},) for v in (None, 7, [], "", " ", " x", "x ", "x\ny"))
+        for fields in cases:
+            srv = self.mock_chat_server()
+            replies = [dict(response(), **f) for f in fields]
+            with self.subTest(fields=fields), patch.object(cf, "_http", side_effect=replies):
+                for i in range(len(replies) - 1):
+                    srv.chat({"prompt": str(i)}, cf.DECODE_DEFAULTS)
+                with self.assertRaisesRegex(cf.LlamaError, "^invalid or repeated chat response ID$"):
+                    srv.chat({"prompt": "next"}, cf.DECODE_DEFAULTS)
+
     def test_wrong_model_or_fingerprint(self):
         srv = self.server()
         srv.proc = Mock()
@@ -261,6 +290,32 @@ class ComparisonTests(fixtures.TempDirCase):
         for value in ("nan", "inf"):
             with self.assertRaises(SystemExit):
                 self.invoke("--threshold", value)
+
+    def test_conflicting_settings_stop_before_creating_outputs(self):
+        for args in (("--threshold", "10", "--threshold=20"),
+                     ("--prompts", str(self.prompts), "--prompts", str(self.source), "--fail-on-prompt-flags"),
+                     ("--reference", "private-other.gguf"),
+                     ("--seed=42", "--seed", "0")):
+            with self.subTest(option=args[0]):
+                with self.assertRaises(SystemExit) as stop:
+                    self.invoke(*args)
+                self.assertEqual(stop.exception.code, cf.EXIT_PREFLIGHT)
+                self.assertFalse(self.out.exists())
+                self.assertEqual(self.invoke("--share-only", *args), cf.EXIT_PREFLIGHT)
+                self.calls.assert_not_called()
+                self.assertFalse(self.out.exists())
+                self.assertEqual(json.loads(self.stdout)["exit_code"], cf.EXIT_PREFLIGHT)
+                self.assertNotIn("private", self.stdout + self.stderr)
+                self.assertNotIn(self.tmp, self.stdout + self.stderr)
+
+    def test_equal_settings_and_multiple_builds_remain_valid(self):
+        second = self.gguf("other.gguf", kv=fixtures.model_kv(10), tensors=fixtures.model_tensors(10))
+        self.assertEqual(self.invoke("--quantized", second, "--threshold=1.10", "--threshold", "1.1",
+                                     "--prompts", str(self.prompts), "--prompts", str(self.prompts)), cf.EXIT_OK)
+        report = json.loads((self.out / "report.json").read_bytes())
+        self.assertEqual(len(report["builds"]), 2)
+        self.assertEqual(report["settings"]["threshold"], 1.1)
+        self.assertEqual(report["answers_count"], 3)
 
     def test_partial_or_invalid_perplexity_fails_closed(self):
         saved = self.log

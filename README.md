@@ -127,6 +127,11 @@ python3 harness/compare_fp16.py --reference model-f16.gguf \
     --llama-bin PATH/TO/LLAMA.CPP/BIN --kl --prompts my_prompts.jsonl
 ```
 
+Repeat `--quantized` for multiple builds. If a CI wrapper supplies other
+options such as `--prompts` or `--threshold`, use one value per option.
+Conflicting values stop the command with exit 2 before it creates any output
+files. Combine prompt sets into one file with unique IDs.
+
 It runs four stages in order.
 
 1. **Pre-flight.** It reads the GGUF headers only. It stops unless the
@@ -155,7 +160,11 @@ It runs four stages in order.
    grades the answers.
    The prompt stage checks each uncached text response before writing the
    private answers. A failed status, streaming fragment or contradictory
-   token usage stops the run with exit 3. To apply these checks to a prior
+   token usage stops the run with exit 3. If the server supplies response
+   IDs, each reply from that process must have a new ID. Identical answer
+   text is allowed. A server that always omits IDs is supported. Verify
+   fresh requests separately when IDs are absent or rewritten.
+   To apply these checks to a prior
    comparison, rerun all builds. Older exports omit the original reply details.
    Each prompt plus the full requested generation budget must fit within
    `--prompt-ctx`. The answers come from llama-server's rendering of the chat template. The tool

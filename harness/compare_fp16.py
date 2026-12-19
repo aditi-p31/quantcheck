@@ -44,6 +44,7 @@ A file argument may be given as LABEL=PATH to name it in the reports.
 import argparse, datetime, hashlib, json, math, os, platform, re, shutil, socket, subprocess, sys, time
 import contextlib, http.client, secrets, tempfile, urllib.parse
 from collections import Counter
+from functools import partial
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -642,6 +643,8 @@ class LlamaServer(object):
         self._key = secrets.token_hex(32)
         self._template = None
         self._identity = None
+        self._reports_ids = None
+        self._response_ids = set()
 
     def cmd(self, port):
         c = [self.binary, "-m", os.path.abspath(self.model), "--host", "127.0.0.1", "--port", str(port), "-c", str(self.ctx),
@@ -727,8 +730,26 @@ class LlamaServer(object):
         identity = model, r.get("system_fingerprint")
         if self._identity is not None and self._identity != identity:
             raise LlamaError("served model identity changed during the run")
+        answer = _chat_answer(r, decode)
+        self._check_response_id(r)
         self._identity = identity
-        return _chat_answer(r, decode)
+        return answer
+
+    def _check_response_id(self, reply):
+        # A whole response can be replayed for another task. Equal text alone
+        # is legitimate. Independent server processes can restart ID counters.
+        present = "id" in reply
+        if self._reports_ids is not None and present != self._reports_ids:
+            raise LlamaError("invalid or repeated chat response ID")
+        if present:
+            value = reply["id"]
+            if not _single_line(value):
+                raise LlamaError("invalid or repeated chat response ID")
+            key = hashlib.sha256(value.encode("utf-8")).digest()
+            if key in self._response_ids:
+                raise LlamaError("invalid or repeated chat response ID")
+            self._response_ids.add(key)
+        self._reports_ids = present
 
     def stop(self):
         try:
@@ -981,32 +1002,44 @@ def render_side_by_side(rep, prompts, answers):
 
 # ---------------------------------------------------------------- main flow
 
+class _SingleValue(argparse.Action):
+    """Keep a later CI argument from overriding an explicit input or policy."""
+    def __call__(self, parser, namespace, values, option_string=None):
+        # The first explicit value can equal the default. Track it per parse.
+        seen = vars(namespace).setdefault("_specified", set())
+        if self.dest in seen and getattr(namespace, self.dest) != values:
+            raise argparse.ArgumentError(self, "conflicting values")
+        seen.add(self.dest)
+        setattr(namespace, self.dest, values)
+
+
 def build_parser():
     ap = argparse.ArgumentParser(allow_abbrev=False, description="Compare quantized GGUF builds with their fp16/bf16 reference "
                                              "(quantcheck %s)." % VERSION)
-    ap.add_argument("--reference", required=True, help="unquantized reference GGUF (F16, BF16 or F32), PATH or LABEL=PATH")
+    single = partial(ap.add_argument, action=_SingleValue)
+    single("--reference", required=True, help="unquantized reference GGUF (F16, BF16 or F32), PATH or LABEL=PATH")
     ap.add_argument("--quantized", required=True, action="append", help="quantized GGUF; repeat for several")
-    ap.add_argument("--text", required=True, help="plain-text file for perplexity (e.g. wikitext-2-raw/wiki.test.raw)")
-    ap.add_argument("--out-dir", required=True, help="report folder; must be new or empty")
-    ap.add_argument("--llama-bin", help="folder with the llama.cpp binaries (default: $LLAMA_CPP_BIN, then PATH)")
-    ap.add_argument("--chunks", type=int, default=DEFAULT_CHUNKS)
-    ap.add_argument("--ctx", type=int, default=DEFAULT_CTX)
-    ap.add_argument("--threads", type=int)
-    ap.add_argument("--ngl", help="GPU layers for llama.cpp (-ngl); default: llama.cpp's own")
-    ap.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD,
-                    help="flag a build at or above this many times the reference perplexity (default 10)")
+    single("--text", required=True, help="plain-text file for perplexity (e.g. wikitext-2-raw/wiki.test.raw)")
+    single("--out-dir", required=True, help="report folder; must be new or empty")
+    single("--llama-bin", help="folder with the llama.cpp binaries (default: $LLAMA_CPP_BIN, then PATH)")
+    single("--chunks", type=int, default=DEFAULT_CHUNKS)
+    single("--ctx", type=int, default=DEFAULT_CTX)
+    single("--threads", type=int)
+    single("--ngl", help="GPU layers for llama.cpp (-ngl); default: llama.cpp's own")
+    single("--threshold", type=float, default=DEFAULT_THRESHOLD,
+           help="flag a build at or above this many times the reference perplexity (default 10)")
     ap.add_argument("--allow-reference-type", action="store_true",
                     help="run even if the reference is not an unquantized file")
     ap.add_argument("--kl", action="store_true", help="also report KL divergence against the reference")
-    ap.add_argument("--logits-dir", help="where the reference logits file goes (default: the out-dir)")
+    single("--logits-dir", help="where the reference logits file goes (default: the out-dir)")
     ap.add_argument("--keep-logits", action="store_true")
     ap.add_argument("--share-only", action="store_true",
                     help="retain only aggregate summary.json and print it without identifiers")
-    ap.add_argument("--prompts", help="prompts file (JSONL with prompt/id/system/tag, or one prompt per line)")
-    ap.add_argument("--chat-template-file", help="Jinja chat template used for every build instead of the files' own")
-    ap.add_argument("--max-tokens", type=int, default=DECODE_DEFAULTS["max_tokens"])
-    ap.add_argument("--prompt-ctx", type=int, default=DECODE_DEFAULTS["ctx"])
-    ap.add_argument("--seed", type=int, default=DECODE_DEFAULTS["seed"])
+    single("--prompts", help="prompts file (JSONL with prompt/id/system/tag, or one prompt per line)")
+    single("--chat-template-file", help="Jinja chat template used for every build instead of the files' own")
+    single("--max-tokens", type=int, default=DECODE_DEFAULTS["max_tokens"])
+    single("--prompt-ctx", type=int, default=DECODE_DEFAULTS["ctx"])
+    single("--seed", type=int, default=DECODE_DEFAULTS["seed"])
     ap.add_argument("--fail-on-prompt-flags", action="store_true",
                     help="exit 1 if any prompt flag is raised (off by default: the flags are untested on chat models)")
     return ap

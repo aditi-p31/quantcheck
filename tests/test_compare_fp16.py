@@ -494,7 +494,7 @@ class CommandTests(TempDirCase):
             json.dump(self.map, f)
         out = os.path.join(self.tmp, kw.get("out", "out"))
         args = ["--reference", kw.get("ref", self.ref), "--text", self.text, "--out-dir", out,
-                "--llama-bin", self.bin]
+                "--llama-bin", kw.get("llama_bin", self.bin)]
         for q in kw.get("quantized", [self.q2, self.q4]):
             args += ["--quantized", q]
         self.console = io.StringIO()
@@ -542,7 +542,7 @@ class CommandTests(TempDirCase):
             self.assertEqual(cf.run(["--reference", self.ref, "--quantized", self.q2, "--text", self.text,
                                      "--out-dir", os.path.join(self.tmp, "full"), "--llama-bin", self.bin]),
                              cf.EXIT_PREFLIGHT)
-        code, rep, _, _ = self.run_cli("--llama-bin", os.path.join(self.tmp, "nowhere"), out="out3")
+        code, rep, _, _ = self.run_cli(llama_bin=os.path.join(self.tmp, "nowhere"), out="out3")
         self.assertEqual(code, cf.EXIT_PREFLIGHT)
         self.assertIn("not found", rep["error"])
         code, rep, _, _ = self.run_cli(quantized=[os.path.join(self.tmp, "missing.gguf")], out="out4")

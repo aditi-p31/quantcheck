@@ -26,6 +26,10 @@ The default command reports counts without enforcing a threshold. A private save
 
 Both `--model` and the prompt stage of `compare_fp16` check the original server reply before saving an answer. They expect one final text choice, with index 0 if present. A failed or incomplete status, a streaming fragment, contradictory token usage or positive audio or cached counts invalidates this uncached text request. Treat exit 3 as an unusable run. A complete response with empty text or a length stop still goes through grading.
 
+Different tasks may legitimately have the same answer. A server that replays the same whole reply can hide a regression. For live GGUF runs, each server process must either omit the top-level response `id` throughout or supply a unique, nonempty printable string without surrounding whitespace on every request. Reused or invalid IDs stop collection with exit 3. Separate servers may use the same counters. Only temporary in-memory digests are used for this check.
+
+The `id` in a task or saved answer identifies the task. It cannot establish whether the model ran again. Check fresh requests with service logs, especially if a provider omits or rewrites response IDs. The new check applies only during live collection. Service imports do not check response IDs.
+
 Live GGUF v2 records can be replayed for historical comparisons. They omit the original response envelope, so replay cannot check its status or usage details. For a comparison covered by the new checks, collect **both** the reference and the candidate again. Regenerate older `compare_fp16` exports from the models if you need those checks.
 
 Some llama.cpp builds, including b10434 with Qwen2.5, omit one final LF when reporting the template. The screen permits that exact difference. It pins the embedded template with the tokenizer metadata and the exact served template separately. Switching between the two served forms requires a fresh baseline. The binary digest covers the executable, so keep dynamically linked libraries fixed too.
