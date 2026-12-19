@@ -20,8 +20,12 @@ import gguf_meta  # noqa: E402
 import text_checks  # noqa: E402
 
 SCHEMA = "quantcheck.text.v1"
-# Older private records dropped contradictory response metadata before checking it.
-RECORD_SCHEMA = "quantcheck.text.record.v2"
+# Earlier imports discarded service labels and the selected build. A replay
+# cannot reconstruct these fields. Live records already check identity.
+RECORD_SCHEMAS = {"llama.cpp": "quantcheck.text.record.v2",
+                  "imported": "quantcheck.text.record.v3"}
+SERVICE_LABELS = {"model": "reported_model_sha256",
+                  "system_fingerprint": "reported_system_fingerprint_sha256"}
 SAME_INPUTS = ("server_sha256", "template_sha256", "tokenizer_sha256", "decode")
 LIVE_DIGESTS = ("model_sha256", "server_sha256", "template_sha256",
                 "tokenizer_sha256", "prompt_lengths_sha256")
@@ -107,12 +111,25 @@ def validate_row(row, task, decode=None):
     return result
 
 
+def label_hash(label):
+    """Hash the exact UTF-8 label. A label is a service claim, not a file digest."""
+    require(type(label) is str and label.isprintable() and label.strip() == label and label,
+            "invalid_service_label")
+    return sha(label.encode("utf-8"))
+
+
 def import_answers(path, tasks, build):
     """Ground each saved answer in the exact task input, even for reordered files."""
     rows = {}
-    with path.open(encoding="utf-8-sig") as stream:
-        for line in stream:
-            row = parse(line)
+    # Bind the entire export, including unselected builds and original line endings.
+    # Hash the same bytes we parse, without reopening a possibly replaced file.
+    export = hashlib.sha256()
+    with path.open("rb") as stream:
+        # Retain the old text reader's support for LF, CRLF and legacy CR.
+        lines = (line for chunk in stream for line in chunk.splitlines(keepends=True))
+        for index, line in enumerate(lines):
+            export.update(line)
+            row = parse(line.decode("utf-8" if index else "utf-8-sig"))
             if build is not None:
                 require(type(row.get("build")) is str, "missing_build")
                 if row["build"] != build:
@@ -123,6 +140,13 @@ def import_answers(path, tasks, build):
             require(type(key) is str and key not in rows, "invalid_or_duplicate_id")
             rows[key] = row
     require(set(rows) == {t["id"] for t in tasks}, "unmatched_answers")
+    source = {"type": "imported", "answers_sha256": export.hexdigest(),
+              "build_sha256": label_hash(build) if build is not None else None}
+    for field, key in SERVICE_LABELS.items():
+        labels = {label_hash(r[field]) if r.get(field) is not None else None
+                  for r in rows.values()}
+        require(len(labels) == 1, "mixed_service_identity")
+        source[key] = labels.pop()
     ordered = []
     for task in tasks:
         row = rows[task["id"]]
@@ -134,11 +158,11 @@ def import_answers(path, tasks, build):
                 and row.get("truncated", capped) is capped
                 and features.get("hit_cap", capped) is capped, "contradictory_truncation")
         ordered.append(validate_row(row, task))
-    return ordered
+    return source, ordered
 
 
 def make_record(tasks_hash, source, rows):
-    payload = {"schema": RECORD_SCHEMA, "tasks_sha256": tasks_hash, "grader_sha256": grading_hash(),
+    payload = {"schema": RECORD_SCHEMAS[source["type"]], "tasks_sha256": tasks_hash, "grader_sha256": grading_hash(),
                "source": source, "rows": rows}
     return dict(payload, sha256=sha(canonical(payload)))
 
@@ -151,13 +175,13 @@ def read_record(path, tasks, tasks_hash):
     record = parse(path.read_text(encoding="utf-8"))
     checksum = record.pop("sha256")
     require(checksum == sha(canonical(record)), "damaged_record")
-    require(record.get("schema") == RECORD_SCHEMA, "unsupported_record_reimport_or_rerun")
     require(set(record) == {"schema", "tasks_sha256", "grader_sha256", "source", "rows"}
             and record["tasks_sha256"] == tasks_hash
             and record["grader_sha256"] == grading_hash(), "different_suite_or_grader")
     source = record["source"]
-    require(type(source) is dict, "invalid_source")
-    if source.get("type") == "llama.cpp":
+    require(type(source) is dict and source.get("type") in RECORD_SCHEMAS, "invalid_source")
+    require(record["schema"] == RECORD_SCHEMAS[source["type"]], "unsupported_record_reimport_or_rerun")
+    if source["type"] == "llama.cpp":
         require(set(source) == {"type", "decode", *LIVE_DIGESTS}
                 and all(digest_field(source[key]) for key in LIVE_DIGESTS)
                 and type(source["decode"]) is dict and set(source["decode"]) == set(DEFAULTS),
@@ -167,7 +191,13 @@ def read_record(path, tasks, tasks_hash):
                 and canonical(decode) == canonical(dict(DEFAULTS, max_tokens=decode["max_tokens"])),
                 "invalid_decoding")
     else:
-        require(source == {"type": "imported"}, "invalid_source")
+        optional = {"build_sha256", *SERVICE_LABELS.values()}
+        require({"build_sha256", "answers_sha256"} <= set(source),
+                "unsupported_record_reimport_or_rerun")
+        require(set(source) == {"type", "answers_sha256", *optional}
+                and digest_field(source["answers_sha256"])
+                and all(source[k] is None or digest_field(source[k]) for k in optional),
+                "invalid_source")
     rows = record["rows"]
     require(type(rows) is list and len(rows) == len(tasks), "incomplete_record")
     for task, row in zip(tasks, rows):
@@ -201,6 +231,11 @@ def compare(tasks, record, baseline, minimum, block):
             require(all(a[k] == b[k] for k in SAME_INPUTS + ("prompt_lengths_sha256",)),
                     "incompatible_live_inputs")
             report["same_model"] = a["model_sha256"] == b["model_sha256"]
+        elif block and a["build_sha256"] is not None:
+            # Different labels can tie. The same label can also be measured again.
+            # Only an identical selected build from the very same export is reuse.
+            require((a["answers_sha256"], a["build_sha256"]) !=
+                    (b["answers_sha256"], b["build_sha256"]), "same_export_build")
         previous = grade_rows(tasks, baseline)
         changed = {i for i, (old, new) in enumerate(zip(previous, failed)) if not old and new}
         report.update(baseline_passed=sum(not x for x in previous),
@@ -295,6 +330,12 @@ def live(args, tasks, baseline):
 def run(args):
     require(not args.fail_on_regression or args.baseline is not None, "baseline_required")
     require(args.build is None or (args.answers is not None and args.build.strip()), "unexpected_build")
+    checks = (args.expect_model, args.expect_build, args.expect_answers_sha256)
+    require(args.model is None or all(v is None for v in checks), "expected_service_export")
+    expected = label_hash(args.expect_model) if args.expect_model is not None else None
+    build = label_hash(args.expect_build) if args.expect_build is not None else None
+    require(args.expect_answers_sha256 is None or digest_field(args.expect_answers_sha256),
+            "invalid_expected_answers_sha256")
     require(args.model or (args.max_tokens is None and args.llama_bin is None), "expected_live_model")
     require(args.max_tokens is None or 0 < args.max_tokens < DEFAULTS["ctx"], "invalid_max_tokens")
     targets = [p for p in (args.save, args.junit) if p]
@@ -314,12 +355,26 @@ def run(args):
         record = read_record(args.replay, tasks, tasks_hash)
     else:
         if args.answers:
-            source = {"type": "imported"}
-            rows = import_answers(args.answers, tasks, args.build)
+            source, rows = import_answers(args.answers, tasks, args.build)
         else:
             source, rows = live(args, tasks, base)
         record = make_record(tasks_hash, source, rows)
+    source = record["source"]
+    if any(v is not None for v in checks):
+        require(source["type"] == "imported", "expected_service_export")
+    if expected is not None:
+        require(source["reported_model_sha256"] == expected, "unexpected_reported_model")
+    if build is not None:
+        require(source["build_sha256"] == build, "unexpected_build_label")
+    if args.expect_answers_sha256 is not None:
+        require(source["answers_sha256"] == args.expect_answers_sha256, "unexpected_answers_sha256")
     report, failures, changes = compare(tasks, record, base, args.min_passed, args.fail_on_regression)
+    if expected is not None:
+        report["reported_model_checked"] = True
+    if build is not None:
+        report["build_label_checked"] = True
+    if args.expect_answers_sha256 is not None:
+        report["answers_digest_checked"] = True
     if args.save:
         write_once(args.save, canonical(record) + b"\n")
     if args.junit:
@@ -332,23 +387,36 @@ class Parser(argparse.ArgumentParser):
         self.exit(2, '{"status":"invalid","reason":"arguments"}\n')
 
 
+class PolicyValue(argparse.Action):
+    """Do not silently override a policy set by a shared CI job."""
+    def __call__(self, parser, namespace, values, option_string=None):
+        previous = getattr(namespace, self.dest, None)
+        require(previous is None or previous == values, "conflicting_policy_options")
+        setattr(namespace, self.dest, values)
+
+
 def main(argv=None):
     p = Parser(description=__doc__, allow_abbrev=False)
-    p.add_argument("--tasks", type=Path, required=True, help="JSONL tasks and deterministic checks")
+    p.add_argument("--tasks", type=Path, action=PolicyValue, required=True, help="JSONL tasks and deterministic checks")
     group = p.add_mutually_exclusive_group(required=True)
-    group.add_argument("--model", type=Path, help="one local GGUF with an embedded chat template")
-    group.add_argument("--answers", type=Path, help="previously recorded JSONL responses")
-    group.add_argument("--replay", type=Path, help="recheck an existing private record")
-    p.add_argument("--build", help="select a label from compare_fp16 answers")
-    p.add_argument("--llama-bin", help="directory containing llama-server")
-    p.add_argument("--max-tokens", type=int, help="live generation cap, default 128")
-    p.add_argument("--baseline", type=Path, help="earlier --save record from this suite")
-    p.add_argument("--min-passed", type=int, help="exit 1 below this count")
-    p.add_argument("--fail-on-regression", action="store_true", help="exit 1 on new failures, 2 if the baseline passed nothing")
-    p.add_argument("--save", type=Path, help="new PRIVATE record with task IDs and generated answers")
-    p.add_argument("--junit", type=Path, help="new JUnit XML for policy outcomes")
-    args = p.parse_args(argv)
+    group.add_argument("--model", type=Path, action=PolicyValue, help="one local GGUF with an embedded chat template")
+    group.add_argument("--answers", type=Path, action=PolicyValue, help="previously recorded JSONL responses")
+    group.add_argument("--replay", type=Path, action=PolicyValue, help="recheck an existing private record")
+    p.add_argument("--build", action=PolicyValue, help="select a label from compare_fp16 answers")
+    p.add_argument("--expect-model", action=PolicyValue, help="require this exact reported model on imported answers or their replay")
+    p.add_argument("--expect-build", action=PolicyValue, help="require this selected build label on import or replay")
+    p.add_argument("--expect-answers-sha256", action=PolicyValue,
+                   help="require the SHA-256 of the complete original answers file on import or replay")
+    p.add_argument("--llama-bin", action=PolicyValue, help="directory containing llama-server")
+    p.add_argument("--max-tokens", type=int, action=PolicyValue, help="live generation cap, default 128")
+    p.add_argument("--baseline", type=Path, action=PolicyValue, help="earlier --save record from this suite")
+    p.add_argument("--min-passed", type=int, action=PolicyValue, help="exit 1 below this count")
+    p.add_argument("--fail-on-regression", action="store_true",
+                   help="exit 1 on new failures, 2 for zero baseline passes or reusing the same labelled export build")
+    p.add_argument("--save", type=Path, action=PolicyValue, help="new PRIVATE record with task IDs and generated answers")
+    p.add_argument("--junit", type=Path, action=PolicyValue, help="new JUnit XML for policy outcomes")
     try:
+        args = p.parse_args(argv)
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             report = run(args)
         code = int(bool(report["gates_failed"]))

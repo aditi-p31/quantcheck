@@ -213,6 +213,210 @@ class TextScreenTests(unittest.TestCase):
         self.cli("--answers", path, "--build", "missing", code=2)
         self.assertEqual(self.cli("--answers", path, "--build", "new")["passed"], 1)
 
+    def test_no_self_comparison_of_the_same_export_build(self):
+        rows = [dict(r, build=label) for label in ("secret-old", "secret-new") for r in self.rows]
+        path = self.lines("multi", rows)
+        copied = self.root / "copy"
+        copied.write_bytes(path.read_bytes())
+        base = ("--answers", path, "--build", "secret-old")
+        self.cli(*base, "--save", self.saved)
+        gate = ("--baseline", self.saved, "--fail-on-regression")
+        xml, out = self.root / "bad.xml", self.root / "bad.json"
+        for source in (base, ("--answers", copied, "--build", "secret-old"), ("--replay", self.saved)):
+            r = self.cli(*source, *gate, "--junit", xml, "--save", out, code=2)
+            self.assertEqual(r["reason"], "same_export_build")
+            self.assertFalse(xml.exists() or out.exists())
+            self.assertEqual(self.cli(*source, "--baseline", self.saved)["status"], "measured")
+        # Different labels may tie. A new export may also reuse a label.
+        self.assertEqual(self.cli("--answers", path, "--build", "secret-new", *gate)["newly_failed"], 0)
+        rows[0]["answer"] = "changed"
+        changed = self.lines("other", rows)
+        result = self.cli("--answers", changed, "--build", "secret-old", *gate, code=1)
+        self.assertEqual(result["gates_failed"], ["new_failure"])
+
+    def test_exact_file_and_build_pins_on_import_and_replay(self):
+        label = "secret-test"
+        rows = [dict(r, build=b, model="secret-model") for b in ("old", label) for r in self.rows]
+        path = self.lines("multi", rows)
+        raw = b"\xef\xbb\xbf" + b"\r\n".join(path.read_bytes().splitlines()) + b"\r\n"
+        path.write_bytes(raw)
+        digest = screen.sha(raw)
+        pins = ("--expect-build", label, "--expect-answers-sha256", digest,
+                "--expect-model", "secret-model")
+        fresh, replay = ("--answers", path, "--build", label), ("--replay", self.saved)
+        xml = self.root / "valid.xml"
+        report = self.cli(*fresh, *pins, "--save", self.saved, "--junit", xml)
+        self.assertEqual(report, self.cli(*replay, *pins))
+        for flag in ("build_label_checked", "answers_digest_checked", "reported_model_checked"):
+            self.assertTrue(report[flag])
+            self.assertNotIn(flag, self.cli(*replay))
+        private = self.saved.read_text()
+        self.assertNotIn(label, private)
+        for token in (digest, screen.sha(label.encode()), screen.sha(b"secret-model")):
+            self.assertIn(token, private)
+            self.assertNotIn(token, json.dumps(report) + xml.read_text())
+        self.assertNotIn("secret-", xml.read_text())
+        bad_xml, bad_save = self.root / "bad.xml", self.root / "bad.json"
+        for source in (fresh, replay):
+            for option, value, reason in (
+                    ("--expect-build", label.upper(), "unexpected_build_label"),
+                    ("--expect-build", " ", "invalid_service_label"),
+                    ("--expect-answers-sha256", "a" * 64, "unexpected_answers_sha256"),
+                    ("--expect-answers-sha256", digest[:-1], "invalid_expected_answers_sha256"),
+                    ("--expect-answers-sha256", "A" * 64, "invalid_expected_answers_sha256")):
+                r = self.cli(*source, option, value, "--save", bad_save, "--junit", bad_xml, code=2)
+                self.assertEqual(r["reason"], reason)
+                self.assertFalse(bad_xml.exists() or bad_save.exists())
+        # Modify only an unselected build. Replay checks the original record.
+        path.write_bytes(raw.replace(b'"old"', b'"another"', 1))
+        self.assertEqual(self.cli(*fresh, *pins, code=2)["reason"], "unexpected_answers_sha256")
+        self.assertEqual(report, self.cli(*replay, *pins))
+
+    def test_unlabelled_export_cannot_meet_a_build_pin(self):
+        self.save()
+        for source in (("--answers", self.answers), ("--replay", self.saved)):
+            result = self.cli(*source, "--expect-build", "secret-candidate", code=2)
+            self.assertEqual(result["reason"], "unexpected_build_label")
+            result = self.cli(*source, "--expect-answers-sha256", screen.sha(self.answers.read_bytes()))
+            self.assertTrue(result["answers_digest_checked"])
+
+    def test_exact_file_pin_preserves_legacy_line_endings(self):
+        lines = self.answers.read_bytes().splitlines()
+        for separator in (b"\r", b"\r\n", b"\n"):
+            raw = separator.join(lines)
+            self.answers.write_bytes(raw)
+            result = self.cli("--answers", self.answers, "--expect-answers-sha256", screen.sha(raw))
+            self.assertTrue(result["answers_digest_checked"])
+
+    def test_conflicting_policy_options_cannot_override_shared_job(self):
+        for flag, a, b in (("--min-passed", "2", "1"), ("--expect-build", "secret-a", "secret-b"),
+                           ("--expect-model", "secret-a", "secret-b"), ("--build", "secret-a", "secret-b"),
+                           ("--expect-answers-sha256", "0" * 64, "1" * 64),
+                           ("--baseline", "secret-base", "another"), ("--tasks", "alt", "other")):
+            for first, second in ((a, b), (b, a)):
+                r = self.cli("--answers", self.answers, flag, first, flag + "=" + second,
+                             "--save", self.saved, code=2)
+                self.assertEqual(r["reason"], "conflicting_policy_options")
+                self.assertFalse(self.saved.exists())
+        ok = self.cli("--answers", self.answers, "--min-passed=1", "--min-passed", "1")
+        self.assertEqual(ok["status"], "within_limits")
+
+    def test_missing_or_invalid_private_export_identity(self):
+        self.save()
+        original = json.loads(self.saved.read_bytes())
+        for field in ("answers_sha256", "build_sha256"):
+            for missing in (True, False):
+                payload = dict(original, source=original["source"].copy())
+                payload.pop("sha256")
+                if missing:
+                    payload["source"].pop(field)
+                else:
+                    payload["source"][field] = "secret-bad"
+                payload["sha256"] = screen.sha(screen.canonical(payload))
+                self.saved.write_bytes(screen.canonical(payload))
+                for source in (("--replay", self.saved), ("--answers", self.answers, "--baseline", self.saved)):
+                    report = self.cli(*source, code=2)
+                    self.assertEqual(report["reason"], "unsupported_record_reimport_or_rerun" if missing
+                                     else "invalid_source")
+
+    def test_mixed_service_rows_cannot_clear_a_release(self):
+        # Both answers pass, but one came from the wrong deployment.
+        self.rows[1]["answer"] = "[1]"
+        incumbent = [dict(r, model="secret-baseline", system_fingerprint="secret-a") for r in self.rows]
+        self.cli("--answers", self.lines("base", incumbent), "--save", self.saved)
+        candidate = [dict(r, model="secret-candidate", system_fingerprint="secret-b") for r in self.rows]
+        xml, out = self.root / "gate.xml", self.root / "candidate.json"
+        flags = ("--min-passed", 2, "--fail-on-regression", "--baseline", self.saved,
+                 "--junit", xml, "--save", out)
+        for field in ("model", "system_fingerprint"):
+            for value in (incumbent[0][field], None, ""):
+                row = candidate[0].copy()
+                if value == "":
+                    del row[field]
+                else:
+                    row[field] = value
+                for pair in ([row, candidate[1]], [candidate[1], row]):
+                    with self.subTest(field=field, value=value, first=pair[0]["id"]):
+                        report = self.cli("--answers", self.lines("pair", pair), *flags, code=2)
+                        self.assertEqual(report, {"status": "invalid", "reason": "mixed_service_identity"})
+                        self.assertFalse(xml.exists())
+                        self.assertFalse(out.exists())
+        valid = self.cli("--answers", self.lines("pair", candidate), *flags,
+                         "--expect-model", "secret-candidate")
+        self.assertEqual(valid["status"], "within_limits")
+        self.assertTrue(valid["reported_model_checked"])
+        self.assertNotIn("secret-", xml.read_text())
+
+    def test_expected_model_on_selected_build_and_replay(self):
+        path = self.lines("multi", [dict(r, build=b, model="secret-" + b, system_fingerprint="secret-fp-" + b)
+                                    for r in self.rows for b in ("prod", "test")])
+        fresh = ("--answers", path, "--build", "test")
+        good = ("--expect-model", "secret-test")
+        original = self.cli(*fresh, *good, "--save", self.saved)
+        saved = self.saved.read_text()
+        self.assertNotIn("secret-test", saved)
+        self.assertNotIn("secret-fp-test", saved)
+        self.assertIn(screen.sha(b"secret-test"), saved)
+        self.assertIn(screen.sha(b"secret-fp-test"), saved)
+        replay = ("--replay", self.saved)
+        self.assertEqual(self.cli(*replay, *good), original)
+        for args in (fresh, replay):
+            out = self.root / "bad.json"
+            for label in ("secret-prod", "SECRET-test"):
+                report = self.cli(*args, "--expect-model", label, "--save", out, code=2)
+                self.assertEqual(report["reason"], "unexpected_reported_model")
+                self.assertFalse(out.exists())
+
+    def test_unavailable_service_model_cannot_meet_a_pin(self):
+        rows = [dict(self.rows[0], system_fingerprint=None, model=None), self.rows[1]]
+        args = ("--answers", self.lines("unlabelled", rows))
+        self.cli(*args, "--save", self.saved)
+        for source in (args, ("--replay", self.saved)):
+            r = self.cli(*source, "--expect-model", "secret-test", code=2)
+            self.assertEqual(r["reason"], "unexpected_reported_model")
+
+    def test_invalid_service_label_fails_closed(self):
+        for field in ("model", "system_fingerprint"):
+            for label in ("", " secret-model", "x\n", 3, False, [], {}):
+                with self.subTest(field=field, label=label):
+                    rows = [dict(r, **{field: label}) for r in self.rows]
+                    r = self.cli("--answers", self.lines("bad", rows), code=2)
+                    self.assertEqual(r["reason"], "invalid_service_label")
+        self.cli("--answers", self.answers, "--expect-model", " ", code=2)
+
+    def test_service_record_requires_current_scheme_and_valid_digests(self):
+        self.save()
+        original = json.loads(self.saved.read_bytes())
+        self.assertEqual(original["schema"], "quantcheck.text.record.v3")
+        for key in ("legacy", "reported_model_sha256", "reported_system_fingerprint_sha256"):
+            payload = dict(original, source=original["source"].copy())
+            payload.pop("sha256")
+            if key == "legacy":
+                payload.update(schema="quantcheck.text.record.v2", source={"type": "imported"})
+            else:
+                payload["source"][key] = "secret-invalid"
+            payload["sha256"] = screen.sha(screen.canonical(payload))
+            self.saved.write_bytes(screen.canonical(payload))
+            for args in (("--replay", self.saved), ("--answers", self.answers, "--baseline", self.saved)):
+                r = self.cli(*args, code=2)
+                self.assertEqual(r["reason"], "unsupported_record_reimport_or_rerun" if key == "legacy"
+                                 else "invalid_source")
+
+    def test_service_label_expectation_does_not_apply_to_gguf(self):
+        model, server = self.live_fixture()
+        pins = (("--expect-model", "secret-test"), ("--expect-build", "secret-build"),
+                ("--expect-answers-sha256", "0" * 64))
+        with patch.object(screen.llama, "LlamaServer", return_value=server), \
+                patch.object(screen.llama, "find_binary", return_value=sys.executable):
+            for pin in pins:
+                self.cli("--model", model, *pin, code=2)
+            server.start.assert_not_called()
+            self.cli("--model", model, "--save", self.saved)
+        self.assertEqual(json.loads(self.saved.read_bytes())["schema"], "quantcheck.text.record.v2")
+        self.cli("--replay", self.saved)
+        for pin in pins:
+            self.cli("--replay", self.saved, *pin, code=2)
+
     def test_edited_answers_and_changed_suite(self):
         self.save()
         obj = json.loads(self.saved.read_bytes())

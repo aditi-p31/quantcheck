@@ -40,7 +40,47 @@ A supplied `role` must be `assistant`. Refusals, tool or function calls, and tru
 
 Valid finish reasons are `stop`, `length` and `max_tokens`. The last two indicate a length stop. To score the normal output of [compare_fp16](../../README.md#checking-any-gguf-before-you-ship), pass the task file to its `--prompts` option, then give this command the same file through `--tasks`, plus `--answers compare-report/answers.jsonl --build BUILD_LABEL`. The comparison tool's prompt heuristics and these task rules are separate.
 
-Imported logs provide no independent proof of server identity, decoding, or template. Hold those fixed yourself. Only compare imports to imports. For live GGUF comparisons, the tool also requires matching tokenizer metadata, measured prompt lengths, server binary, template and generation settings. A changed runtime may deserve its own experiment.
+### Check which model answered
+
+An export can accidentally include replies from an earlier deployment during a rollout. Preserve the service's top-level `model` and `system_fingerprint` values on each response when available. QuantCheck checks each field across the selected build. A change or partial coverage stops the run with exit 2 and `mixed_service_identity`, even when every answer is correct. For each field, use one exact printable string without outer whitespace or leave it unavailable on every row. Missing and null both mean unavailable.
+
+To catch an export entirely from the wrong deployment, supply the expected model label from your release configuration. For example, using the same task above, run
+
+```sh
+printf '%s\n' '{"id":"route","prompt":"Return the queue name BILLING only.","answer":"BILLING","finish_reason":"stop","model":"router-q4","system_fingerprint":"fp-7"}' > rollout.jsonl
+python3 harness/text_screen.py --tasks tasks.jsonl --answers rollout.jsonl \
+  --expect-model router-q4 --min-passed 1 --save rollout.private.json
+python3 harness/text_screen.py --tasks tasks.jsonl --replay rollout.private.json \
+  --expect-model router-q4 --min-passed 1
+```
+
+`--expect-model` matches the candidate's reported model exactly. A different or missing value returns exit 2 and `unexpected_reported_model`. A successful match adds `reported_model_checked: true` to the JSON. Apply the flag separately when recording the incumbent. Model names and fingerprints may differ between builds. Without this flag an entirely unlabeled export can still be graded. Do not add a model label that the service did not report.
+
+Service labels are claims. They cannot establish which weights ran, detect a change behind a stable alias or prove the decoding and template. Keep comparable settings fixed yourself. Only compare imports to imports. For live GGUF comparisons, the tool also requires matching tokenizer metadata, measured prompt lengths, server binary, template and generation settings. A changed runtime may deserve its own experiment.
+
+### Verify the build and the export
+
+`compare_fp16` writes several builds into one `answers.jsonl`. A regression job can accidentally select the reference twice. With `--fail-on-regression`, reusing the same build label from a byte-identical export returns exit 2 and `same_export_build`, including on replay. Distinct labels can legitimately tie. Descriptive comparisons, unlabeled imports and separate exports with the same label remain supported.
+
+To detect the wrong candidate among several labels, keep the **expected** labels in trusted job configuration. Keep the original report in protected storage. The example assumes the same task file was used with `--prompts`, the approved pair is `fp16` and `q2_K`, and the job supplies `SELECTED_BUILD` separately. Run from the repository root with fresh output paths.
+
+```sh
+(
+set -eu
+DIGEST=$(python3 -c 'import json; print(json.load(open("trusted/report.json"))["answers_sha256"])')
+python3 harness/text_screen.py --tasks tasks.jsonl --answers compare-report/answers.jsonl \
+  --build fp16 --expect-build fp16 --expect-answers-sha256 "$DIGEST" --save reference.private.json
+python3 harness/text_screen.py --tasks tasks.jsonl --answers compare-report/answers.jsonl \
+  --build "$SELECTED_BUILD" --expect-build q2_K --expect-answers-sha256 "$DIGEST" \
+  --baseline reference.private.json --fail-on-regression --save candidate.private.json --junit gate.xml
+)
+```
+
+For a replay, replace `--answers FILE --build LABEL` with `--replay candidate.private.json`, retain the expected values and choose fresh output paths. Successful checks add `build_label_checked` and `answers_digest_checked` to the JSON, including when a grading rule fails. Wrong or missing labels and digest mismatches stop the run before it writes either output. Repeating a value option with conflicting settings also stops the run.
+
+`--expect-answers-sha256` takes 64 lowercase hexadecimal characters. It covers the **whole original file**, including other builds, whitespace, order and line endings. Older reports may lack this field. Use a digest retained from a trusted copy of that export. Computing it from an unverified candidate at check time defeats the check. A file digest alone cannot tell builds apart, and a changed file can evade the automatic reuse check. A replay compares the digest stored in the private record without rereading the export. Protect the private record and the job configuration. These checks cannot authenticate the labels or model weights.
+
+**Upgrading existing imports.** Reimport both original answer files, or reselect both builds from the same original export. Private v2 imports discarded service labels. Earlier preview records may also lack the build and export digests. These records return `unsupported_record_reimport_or_rerun` on replay or use as a baseline. Current private v3 imports store SHA-256 digests for the file and available labels. Live GGUF records still use v2.
 
 ## Set a release policy
 
