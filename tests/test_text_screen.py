@@ -152,6 +152,32 @@ class TextScreenTests(unittest.TestCase):
                 self.cli("--answers", path, "--min-passed", 1, "--save", self.saved, code=2)
                 self.assertFalse(self.saved.exists())
 
+    def test_service_details_can_overlap_but_must_fit_their_parent(self):
+        for fields in ({"usage": {"total_tokens": 5, "prompt_tokens_details": {"cached_tokens": 5}}},
+                       {"usage": {"total_tokens": 4, "prompt_tokens_details": {"cached_tokens": 2},
+                                  "completion_tokens_details": {"reasoning_tokens": 3}}},
+                       {"usage": {"prompt_tokens_details": {"cached_tokens": 3}},
+                        "prompt_tokens_details": {"cached_tokens": 2}},
+                       {"completion_tokens_details": {"audio_tokens": False}},
+                       {"completion_tokens_details": {"rejected_prediction_tokens": 1.5}},
+                       {"prompt_tokens_details": {"cached_tokens": -1}},
+                       {"prompt_tokens_details": []}):
+            path = self.lines("bad", [dict(self.rows[0], **fields), self.rows[1]])
+            self.assertEqual(self.cli("--answers", path, code=2)["reason"], "invalid_usage")
+        usage = {"prompt_tokens_details": {"cached_tokens": 2, "audio_tokens": None},
+                 "completion_tokens_details": {"reasoning_tokens": 2, "accepted_prediction_tokens": 2},
+                 "total_tokens": 4}
+        self.cli("--answers", self.lines("good", [dict(self.rows[0], usage=usage), self.rows[1]]))
+
+    def test_partial_service_evidence_cannot_be_selected(self):
+        for extra in ({"delta": {}}, {"object": "chat.completion.chunk"}, {"status": 503},
+                      {"status": "in_progress"}, {"status": "canceled"}, {"status": False}):
+            path = self.lines("bad", [dict(self.rows[0], **extra), self.rows[1]])
+            self.assertEqual(self.cli("--answers", path, code=2)["reason"], "incomplete_response")
+        for status in (None, 200, "200", "OK", "succeeded", "success", "completed"):
+            rows = [dict(r, status=status, delta=None, usage={"prompt_tokens_details": None}) for r in self.rows]
+            self.cli("--answers", self.lines("good", rows))
+
     def test_replay_and_baseline_recheck_usage_even_with_recomputed_checksum(self):
         first = dict(self.rows[0], role="assistant", usage={"prompt_tokens": 5,
                      "completion_tokens": 3, "total_tokens": 8})
@@ -387,19 +413,21 @@ class TextScreenTests(unittest.TestCase):
     def test_service_record_requires_current_scheme_and_valid_digests(self):
         self.save()
         original = json.loads(self.saved.read_bytes())
-        self.assertEqual(original["schema"], "quantcheck.text.record.v3")
-        for key in ("legacy", "reported_model_sha256", "reported_system_fingerprint_sha256"):
+        self.assertEqual(original["schema"], "quantcheck.text.record.v4")
+        for key in ("legacy", "preview", "reported_model_sha256", "reported_system_fingerprint_sha256"):
             payload = dict(original, source=original["source"].copy())
             payload.pop("sha256")
             if key == "legacy":
                 payload.update(schema="quantcheck.text.record.v2", source={"type": "imported"})
+            elif key == "preview":
+                payload.update(schema="quantcheck.text.record.v3")
             else:
                 payload["source"][key] = "secret-invalid"
             payload["sha256"] = screen.sha(screen.canonical(payload))
             self.saved.write_bytes(screen.canonical(payload))
             for args in (("--replay", self.saved), ("--answers", self.answers, "--baseline", self.saved)):
                 r = self.cli(*args, code=2)
-                self.assertEqual(r["reason"], "unsupported_record_reimport_or_rerun" if key == "legacy"
+                self.assertEqual(r["reason"], "unsupported_record_reimport_or_rerun" if key in ("legacy", "preview")
                                  else "invalid_source")
 
     def test_service_label_expectation_does_not_apply_to_gguf(self):

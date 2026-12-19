@@ -22,7 +22,11 @@ python3 harness/text_screen.py --tasks examples/text/tasks.jsonl \
   --save current.private.json
 ```
 
-The default command reports counts without enforcing a threshold. A private save is optional. The runner loads one file on a loopback-only llama-server with one slot, a temporary access key and the embedded chat template. It requests greedy decoding with seed 42, 4,096 context tokens, a 128-token limit, and prompt caching disabled. Set `--max-tokens` before collecting a baseline. A truncated reply fails even if the partial content matches.
+The default command reports counts without enforcing a threshold. A private save is optional. The runner loads one file on a loopback-only llama-server with one slot, a temporary access key and the embedded chat template. It requests greedy decoding with seed 42, 4,096 context tokens, a 128-token limit, and prompt caching disabled. Set `--max-tokens` before collecting a baseline. An answer stopped at the length limit fails even if the partial content matches.
+
+Both `--model` and the prompt stage of `compare_fp16` check the original server reply before saving an answer. They expect one final text choice, with index 0 if present. A failed or incomplete status, a streaming fragment, contradictory token usage or positive audio or cached counts invalidates this uncached text request. Treat exit 3 as an unusable run. A complete response with empty text or a length stop still goes through grading.
+
+Live GGUF v2 records can be replayed for historical comparisons. They omit the original response envelope, so replay cannot check its status or usage details. For a comparison covered by the new checks, collect **both** the reference and the candidate again. Regenerate older `compare_fp16` exports from the models if you need those checks.
 
 Some llama.cpp builds, including b10434 with Qwen2.5, omit one final LF when reporting the template. The screen permits that exact difference. It pins the embedded template with the tokenizer metadata and the exact served template separately. Switching between the two served forms requires a fresh baseline. The binary digest covers the executable, so keep dynamically linked libraries fixed too.
 
@@ -37,6 +41,10 @@ python3 harness/text_screen.py --tasks tasks.jsonl --answers responses.jsonl --m
 ```
 
 A supplied `role` must be `assistant`. Refusals, tool or function calls, and truncated inputs invalidate the run. Optional `prompt_tokens`, `completion_tokens` and `total_tokens` can appear on each row or in `usage`. Counts must agree with one another and with the response. A nonempty reply cannot have zero completion tokens.
+
+Export one finished answer per row. Omit optional fields the service does not supply. If the row includes a service `status`, use a completed value (`completed`, `succeeded`, `success`, `ok` or `200`, including numeric 200). String comparisons ignore case. Missing or null status is accepted. A streaming chunk, a non-null `delta` or a non-null `incomplete_details` stops import even when the visible text matches. Preserve any failure information from the service.
+
+When present, cached and audio prompt counts and reasoning, audio and prediction completion counts in `prompt_tokens_details` or `completion_tokens_details` must be nonnegative integers or null. Known counts must fit their parent or reported total. Detail fields can occur on the row or under `usage`. Repeated values must agree. For `--answers`, these checks apply to the selected rows. A service can legitimately report a cache hit. Validation cannot recover metadata a collector omitted.
 
 Valid finish reasons are `stop`, `length` and `max_tokens`. The last two indicate a length stop. To score the normal output of [compare_fp16](../../README.md#checking-any-gguf-before-you-ship), pass the task file to its `--prompts` option, then give this command the same file through `--tasks`, plus `--answers compare-report/answers.jsonl --build BUILD_LABEL`. The comparison tool's prompt heuristics and these task rules are separate.
 
@@ -80,7 +88,30 @@ For a replay, replace `--answers FILE --build LABEL` with `--replay candidate.pr
 
 `--expect-answers-sha256` takes 64 lowercase hexadecimal characters. It covers the **whole original file**, including other builds, whitespace, order and line endings. Older reports may lack this field. Use a digest retained from a trusted copy of that export. Computing it from an unverified candidate at check time defeats the check. A file digest alone cannot tell builds apart, and a changed file can evade the automatic reuse check. A replay compares the digest stored in the private record without rereading the export. Protect the private record and the job configuration. These checks cannot authenticate the labels or model weights.
 
-**Upgrading existing imports.** Reimport both original answer files, or reselect both builds from the same original export. Private v2 imports discarded service labels. Earlier preview records may also lack the build and export digests. These records return `unsupported_record_reimport_or_rerun` on replay or use as a baseline. Current private v3 imports store SHA-256 digests for the file and available labels. Live GGUF records still use v2.
+**Upgrading existing imports.** Reimport the original answer files or select both builds again from the same original export. Earlier private imports discarded service fields before checking them. Both v2 and preview v3 imports return `unsupported_record_reimport_or_rerun` on replay or use as a baseline. New private imports use v4 and retain SHA-256 digests for the file and available labels. Live GGUF records still use v2. Keep old records for historical reports. Changing a version field cannot recover the missing evidence.
+
+### Verify the reference in a later job
+
+When jobs exchange private records, an older reference can pass its own checksum and still be the wrong file for this release. Candidate expectations apply only to the candidate. Check the downloaded reference first, then use the **new checked copy** as the baseline. Reimport older private imports from their original exports before using this workflow.
+
+This example assumes labelled builds, trusted task and export files, and fresh output paths in a private job directory. Set `TOOL` to the checked-out repository and `SUITE` to the task file. Keep expected labels, original file digests and a positive candidate minimum in protected job settings, separate from artifact selection. The digests match when both builds came from the same export. The reference must pass at least one task to support a regression check.
+
+```sh
+(
+set -eu
+python3 -IB "$TOOL/harness/text_screen.py" --tasks "$SUITE" \
+  --replay "$DOWNLOADED_REFERENCE" --expect-build "$REF_LABEL" \
+  --expect-answers-sha256 "$REF_DIGEST" --min-passed 1 \
+  --save verified.private.json || exit "$?"
+python3 -IB "$TOOL/harness/text_screen.py" --tasks "$SUITE" \
+  --answers "$CANDIDATE_EXPORT" --build "$SELECTED_BUILD" \
+  --expect-build "$EXPECTED_BUILD" --expect-answers-sha256 "$CANDIDATE_DIGEST" \
+  --baseline verified.private.json --fail-on-regression --min-passed "$FLOOR" \
+  --junit gate.xml
+)
+```
+
+Stop the job on any nonzero exit, including a failed reference check. A reference below the minimum still writes a private record. Check the exit code before using that record. When a service reports model labels, add the corresponding trusted `--expect-model` value to each command. Protect both private records from changes and keep them out of public artifacts.
 
 ## Set a release policy
 

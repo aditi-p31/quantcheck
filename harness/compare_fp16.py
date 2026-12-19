@@ -534,36 +534,94 @@ def fits_context(prompt_tokens, decode):
             and prompt_tokens + decode["max_tokens"] <= decode["ctx"])
 
 
+def completion_metadata_ok(obj):
+    """A full reply may omit optional status fields, but cannot be a partial event."""
+    status = obj.get("status")
+    success = (status is None or (type(status) is int and status == 200)
+               or (isinstance(status, str) and status.lower() in
+                   ("completed", "succeeded", "success", "ok", "200")))
+    return (success and obj.get("incomplete_details") is None and obj.get("delta") is None
+            and obj.get("object") != "chat.completion.chunk")
+
+
+def _detail_minimum(row, field, keys, minimum, live):
+    """Bound overlapping subcounts without assuming they form a partition."""
+    seen = {}
+    for container in (row.get("usage", {}), row):
+        details = container.get(field)
+        if details is None:
+            continue
+        if not isinstance(details, dict):
+            raise LlamaError("invalid token details")
+        for key in keys:
+            value = details.get(key)
+            if value is None:
+                continue
+            if type(value) is not int or value < 0 or seen.setdefault(key, value) != value:
+                raise LlamaError("invalid or inconsistent token subcount")
+            if live and key in ("cached_tokens", "audio_tokens") and value:
+                raise LlamaError("unexpected cache or audio count for a text request with caching disabled")
+            minimum = max(minimum, value)
+    return minimum
+
+
+def checked_usage(row, has_output, live=False):
+    """Check all supplied counts before reducing a server reply or imported answer."""
+    usage = row.get("usage", {})
+    if not isinstance(usage, dict) or (live and not {"prompt_tokens", "completion_tokens"} <= usage.keys()):
+        raise LlamaError("invalid or missing token usage")
+    result = {}
+    for counts in (usage, row):
+        for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+            if key in counts:
+                value = counts[key]
+                if (type(value) is not int or value < (0 if key == "completion_tokens" else 1)
+                        or result.get(key, value) != value):
+                    raise LlamaError("invalid or inconsistent token count")
+                result[key] = value
+    n, m, total = (result.get(k) for k in ("prompt_tokens", "completion_tokens", "total_tokens"))
+    prompt_min = _detail_minimum(row, "prompt_tokens_details", ("cached_tokens", "audio_tokens"), 1, live)
+    completion_min = _detail_minimum(row, "completion_tokens_details",
+                                     ("reasoning_tokens", "audio_tokens", "accepted_prediction_tokens",
+                                      "rejected_prediction_tokens"), int(has_output), live)
+    if (n is not None and n < prompt_min) or (m is not None and m < completion_min):
+        raise LlamaError("insufficient prompt or completion token count")
+    if total is not None:
+        minimum = (n or prompt_min) + (m if m is not None else completion_min)
+        if total < minimum or (n is not None and m is not None and n + m != total):
+            raise LlamaError("contradictory usage totals")
+    return result
+
+
 def _chat_answer(r, decode):
     """A valid empty string can be flagged. A missing response cannot be scored."""
     choices = r.get("choices")
     if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
         raise LlamaError("expected one complete choice from llama-server")
     ch = choices[0]
-    msg, usage = ch.get("message"), r.get("usage")
-    if (not isinstance(msg, dict) or not all(assistant_text_only(x) for x in (r, ch, msg))
-            or not isinstance(msg.get("content"), str)
-            or ch.get("finish_reason") not in ("length", "stop") or not isinstance(usage, dict)):
-        raise LlamaError("expected an assistant text response with usage and stop or length")
+    msg = ch.get("message")
+    index = ch.get("index", 0)
+    if (not isinstance(msg, dict) or not isinstance(msg.get("content"), str)
+            or r.get("object", "chat.completion") != "chat.completion"
+            or type(index) is not int or index != 0 or msg.get("audio") is not None
+            or ch.get("finish_reason") not in ("length", "stop")
+            or not all(assistant_text_only(x) and completion_metadata_ok(x) for x in (r, ch, msg))):
+        raise LlamaError("expected a complete assistant text response with stop or length")
     answer, reasoning = msg["content"], msg.get("reasoning_content")
-    if reasoning is not None and not isinstance(reasoning, str):
-        raise LlamaError("unexpected reasoning content")
-    for text in (answer, reasoning or ""):
-        text.encode("utf-8")
-    n, m = usage.get("prompt_tokens"), usage.get("completion_tokens")
-    if (type(n) is not int or n <= 0 or type(m) is not int
-            or m < 0 or m > decode["max_tokens"] or (not m and (answer or reasoning))):
-        raise LlamaError("invalid prompt or completion token count")
+    alias = msg.get("reasoning")
+    if reasoning is not None and alias is not None and reasoning != alias:
+        raise LlamaError("inconsistent reasoning content")
+    for text in (answer, reasoning, alias):
+        if text is not None:
+            if not isinstance(text, str):
+                raise LlamaError("unexpected reasoning content")
+            text.encode("utf-8")
+    counts = checked_usage(r, bool(answer or reasoning or alias), live=True)
+    n, m = counts["prompt_tokens"], counts["completion_tokens"]
+    if m > decode["max_tokens"]:
+        raise LlamaError("completion exceeds the requested token budget")
     if not fits_context(n, decode):
         raise LlamaError("the prompt and requested token budget exceed the configured prompt context")
-    if "total_tokens" in usage and (type(usage["total_tokens"]) is not int or usage["total_tokens"] != n + m):
-        raise LlamaError("contradictory usage totals")
-    details = usage.get("prompt_tokens_details")
-    if details is not None and not isinstance(details, dict):
-        raise LlamaError("invalid prompt token details")
-    cached = (details or {}).get("cached_tokens")
-    if cached is not None and (type(cached) is not int or cached != 0):
-        raise LlamaError("unexpected cache count with cache_prompt disabled")
     if r.get("truncated") or ch.get("truncated") or msg.get("truncated"):
         raise LlamaError("llama-server truncated its input")
     return {"answer": answer, "reasoning": reasoning or None, "finish_reason": ch["finish_reason"],

@@ -153,6 +153,10 @@ It runs four stages in order.
    statistic in `harness/audit.py`), and an answer under a fifth of the
    reference's length when the reference's has at least 25 words. No model
    grades the answers.
+   The prompt stage checks each uncached text response before writing the
+   private answers. A failed status, streaming fragment or contradictory
+   token usage stops the run with exit 3. To apply these checks to a prior
+   comparison, rerun all builds. Older exports omit the original reply details.
    Each prompt plus the full requested generation budget must fit within
    `--prompt-ctx`. The answers come from llama-server's rendering of the chat template. The tool
    saves the template the server reports and notes when it differs from the

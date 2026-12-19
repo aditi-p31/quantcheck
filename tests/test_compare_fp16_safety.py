@@ -77,6 +77,40 @@ class ProtocolTests(fixtures.TempDirCase):
             cf._chat_answer(obj, {"ctx": 16, "max_tokens": 10})
         self.assertEqual(cf._chat_answer(obj, {"ctx": 16, "max_tokens": 9})["prompt_tokens"], 7)
 
+    def test_partial_or_conflicting_chat_reply(self):
+        for level, changes in (
+            ("root", {"status": "failed"}), ("root", {"incomplete_details": {}}),
+            ("root", {"object": "chat.completion.chunk"}), ("root", {"completion_tokens": 2}),
+            ("choice", {"index": False}), ("choice", {"index": 1}), ("choice", {"delta": {}}),
+            ("choice", {"status": "in_progress"}), ("message", {"status": "cancelled"}),
+            ("message", {"audio": {}}), ("message", {"reasoning": "a", "reasoning_content": "b"}),
+            ("usage", {"prompt_tokens_details": {"audio_tokens": 1}}),
+            ("usage", {"completion_tokens_details": {"audio_tokens": 1}}),
+            ("usage", {"completion_tokens_details": {"reasoning_tokens": 4}}),
+            ("usage", {"completion_tokens_details": {"reasoning_tokens": True}}),
+            ("usage", {"completion_tokens_details": {"reasoning_tokens": -1}}),
+            ("usage", {"completion_tokens_details": []}),
+        ):
+            obj = response()
+            choice = obj["choices"][0]
+            parts = dict(root=obj, choice=choice, message=choice["message"], usage=obj["usage"])
+            parts[level].update(changes)
+            with self.subTest(level=level, changes=changes), self.assertRaises(cf.LlamaError):
+                cf._chat_answer(obj, cf.DECODE_DEFAULTS)
+
+    def test_final_response_optional_metadata_and_overlapping_details(self):
+        obj = response()
+        obj.update(object="chat.completion", status="completed", incomplete_details=None)
+        choice = obj["choices"][0]
+        choice.update(index=0, delta=None, finish_reason="length")
+        choice["message"].update(reasoning_content="private", reasoning="private", audio=None)
+        obj["usage"].update(prompt_tokens_details={"audio_tokens": None, "cached_tokens": 0},
+                            completion_tokens_details={"reasoning_tokens": 2, "audio_tokens": 0,
+                                                       "accepted_prediction_tokens": 2})
+        row = cf._chat_answer(obj, cf.DECODE_DEFAULTS)
+        self.assertEqual(row, {"answer": "test output", "reasoning": "private",
+                               "prompt_tokens": 7, "completion_tokens": 3, "finish_reason": "length"})
+
     def test_true_empty_answer_remains_a_flag(self):
         obj = response()
         obj["choices"][0]["message"]["content"] = ""
@@ -172,6 +206,21 @@ class ComparisonTests(fixtures.TempDirCase):
         self.stdout, self.stderr = stdout.getvalue(), stderr.getvalue()
         self.calls = calls
         return code
+
+    def test_failed_second_response_writes_no_partial_export(self):
+        first, second = response(), response()
+        second.update(status="failed", incomplete_details={"reason": "private-detail"})
+        replies = iter([first, second])
+
+        def chat(*args):
+            return cf._chat_answer(next(replies), cf.DECODE_DEFAULTS)
+
+        self.assertEqual(self.invoke("--prompts", str(self.prompts), chat=chat), cf.EXIT_LLAMA)
+        report = (self.out / "report.json").read_text()
+        self.assertNotIn("answers_sha256", json.loads(report))
+        self.assertNotIn("private-detail", report + self.stdout + self.stderr)
+        for name in ("answers.jsonl", "side_by_side.md"):
+            self.assertFalse((self.out / name).exists())
 
     def test_private_bound_answers(self):
         self.assertEqual(self.invoke("--prompts", str(self.prompts)), cf.EXIT_OK)

@@ -20,10 +20,10 @@ import gguf_meta  # noqa: E402
 import text_checks  # noqa: E402
 
 SCHEMA = "quantcheck.text.v1"
-# Earlier imports discarded service labels and the selected build. A replay
-# cannot reconstruct these fields. Live records already check identity.
+# Earlier imports discarded completion evidence before validating it.
+# A saved answer alone cannot establish that the service finished the job.
 RECORD_SCHEMAS = {"llama.cpp": "quantcheck.text.record.v2",
-                  "imported": "quantcheck.text.record.v3"}
+                  "imported": "quantcheck.text.record.v4"}
 SERVICE_LABELS = {"model": "reported_model_sha256",
                   "system_fingerprint": "reported_system_fingerprint_sha256"}
 SAME_INPUTS = ("server_sha256", "template_sha256", "tokenizer_sha256", "decode")
@@ -89,23 +89,13 @@ def validate_row(row, task, decode=None):
     result = {k: row[k] for k in ("id", "answer", "finish_reason")}
     # Older compare_fp16 exports include only completion_tokens. Plain service
     # exports need no token counts. Validate every count that was supplied.
-    usage = row.get("usage", {})
-    require(isinstance(usage, dict), "invalid_usage")
-    for counts in (usage, row):
-        for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
-            if key in counts:
-                value = counts[key]
-                require(type(value) is int and value >= (0 if key == "completion_tokens" else 1)
-                        and result.get(key, value) == value, "invalid_usage")
-                result[key] = value
-    n, m, total = (result.get(k) for k in ("prompt_tokens", "completion_tokens", "total_tokens"))
     has_output = bool(row["answer"] or row.get("reasoning") or row.get("reasoning_content"))
-    require(m != 0 or not has_output, "invalid_usage")
-    if total is not None:
-        minimum = (n or 1) + (m if m is not None else int(has_output))
-        require(total >= minimum and (n is None or m is None or n + m == total),
-                "invalid_usage")
+    try:
+        result.update(llama.checked_usage(row, has_output))
+    except llama.LlamaError:
+        raise Invalid("invalid_usage") from None
     if decode is not None:
+        n, m = result.get("prompt_tokens"), result.get("completion_tokens")
         require(llama.fits_context(n, decode), "insufficient_context")
         require(m is not None and m <= decode["max_tokens"], "invalid_usage")
     return result
@@ -152,6 +142,9 @@ def import_answers(path, tasks, build):
         row = rows[task["id"]]
         require(row["prompt"] == task["prompt"] and row.get("system") == task["system"],
                 "input_mismatch")
+        # A flattened export might contain a plausible answer copied from a
+        # streaming chunk or a failed request. Check before reducing the row.
+        require(llama.completion_metadata_ok(row), "incomplete_response")
         capped = row["finish_reason"] in ("length", "max_tokens")
         features = row.get("features", {})
         require(isinstance(features, dict)
