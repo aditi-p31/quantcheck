@@ -4,7 +4,7 @@
 
 Check a quantized model before releasing it. Run one local model, compare a new build with an incumbent, or review recorded answers on a machine without a GPU.
 
-**[Try QuantCheck in your browser](https://huggingface.co/spaces/aditiPatodiya/quantcheck)** · [Walkthrough](https://huggingface.co/spaces/aditiPatodiya/quantcheck/blob/main/GUIDE.md)
+**[Try QuantCheck in your browser](https://huggingface.co/spaces/aditiPatodiya/quantcheck)** · [Walkthrough](https://huggingface.co/spaces/aditiPatodiya/quantcheck/blob/main/GUIDE.md) · [LLM evaluation toolkit](https://aditi-p31.github.io/llm-evaluation-toolkit/)
 
 Choose **Same score** to see which six tasks changed between two 12/15 builds. Switch to **Text regression** to see how one trailing newline can change a routing decision. The audit uses recorded scores and the text examples use synthetic replies.
 
