@@ -12,9 +12,15 @@ python3 examples/text/demo.py
 
 Two synthetic builds each solve two of three tasks. The second fixes a structured reply and breaks routing. The demo runs the same command a release job would run, verifies the gate returned 1 and exits 0 when it reproduces the expected change.
 
+For a job that returns the gate's actual exit status, [compare two service
+exports and investigate a failure in JUnit](ci/README.md). It includes a
+failing candidate and a corrected export.
+
 ## Test a GGUF
 
-Start with [16 short text tasks in five languages](tasks.jsonl). Replace these examples with representative tasks from your product before using a threshold to make a release decision. [The rule guide](CONTRACT.md) explains the seven checks and their limits.
+Start with [16 short text tasks in five languages](tasks.jsonl). Replace these examples with representative tasks from your product before using a threshold to make a release decision. [The rule guide](CONTRACT.md) explains each check. For a strict label lookup, use `raw_one_of` with the complete allowed replies. The existing `exact` rule trims outer whitespace.
+
+**Upgrading the grader.** Private records for `--baseline` and `--replay` pin the grader file. A record from an earlier grader returns exit 2 with `different_suite_or_grader`, even for unchanged rules. Keep the original checkout to reproduce old results. For a new comparison, import both original exports or rerun both models with the same new grader and approved suite.
 
 ```sh
 python3 harness/text_screen.py --tasks examples/text/tasks.jsonl \
@@ -30,7 +36,7 @@ Different tasks may legitimately have the same answer. A server that replays the
 
 The `id` in a task or saved answer identifies the task. It cannot establish whether the model ran again. Check fresh requests with service logs, especially if a provider omits or rewrites response IDs. The new check applies only during live collection. Service imports do not check response IDs.
 
-Live GGUF v2 records can be replayed for historical comparisons. They omit the original response envelope, so replay cannot check its status or usage details. For a comparison covered by the new checks, collect **both** the reference and the candidate again. Regenerate older `compare_fp16` exports from the models if you need those checks.
+Live GGUF v2 records can be replayed with the matching suite and grader for historical comparisons. They omit the original response envelope, so replay cannot check its status or usage details. For a comparison covered by the new checks, collect **both** the reference and the candidate again. Regenerate older `compare_fp16` exports from the models if you need those checks.
 
 Some llama.cpp builds, including b10434 with Qwen2.5, omit one final LF when reporting the template. The screen permits that exact difference. It pins the embedded template with the tokenizer metadata and the exact served template separately. Switching between the two served forms requires a fresh baseline. The binary digest covers the executable, so keep dynamically linked libraries fixed too.
 
@@ -51,6 +57,44 @@ Export one finished answer per row. Omit optional fields the service does not su
 When present, cached and audio prompt counts and reasoning, audio and prediction completion counts in `prompt_tokens_details` or `completion_tokens_details` must be nonnegative integers or null. Known counts must fit their parent or reported total. Detail fields can occur on the row or under `usage`. Repeated values must agree. For `--answers`, these checks apply to the selected rows. A service can legitimately report a cache hit. Validation cannot recover metadata a collector omitted.
 
 Valid finish reasons are `stop`, `length` and `max_tokens`. The last two indicate a length stop. To score the normal output of [compare_fp16](../../README.md#checking-any-gguf-before-you-ship), pass the task file to its `--prompts` option, then give this command the same file through `--tasks`, plus `--answers compare-report/answers.jsonl --build BUILD_LABEL`. The comparison tool's prompt heuristics and these task rules are separate.
+
+### Check the service export
+
+If your export retains the service's original chat choice, keep it alongside the required flat fields. Preserve the task ID in `id`. Track the service response ID separately in the private collection log.
+
+~~~jsonl
+{"id":"queue","prompt":"Route a failed refund. Return one queue.","model":"service-v2","answer":"BILLING","finish_reason":"stop","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"BILLING"},"finish_reason":"stop"}]}
+~~~
+
+On import, a `choices` field alongside `"object":"chat.completion"` must contain one complete text choice. This check also applies to a `choices` array containing a `delta` object or a `message` object with `content` or `role` even without the marker. Keep the original `message.content` and `finish_reason` identical to the flat `answer` and `finish_reason`. The index, if present, must be integer 0. A mismatch, refusal or streaming fragment stops the job with exit 2. Ordinary flat records and multiple-choice option lists such as `["A","B"]` without the chat marker still work.
+
+**Resolve provider stop signals before exporting either build.** A correct-looking label can be the first part of a cut-off reply. Preserve the original response privately. A matching length stop is graded as a failure even when the label matches.
+
+When supplied, `native_finish_reason` on the row, retained chat choice or message is an optional reason code. Import ignores missing and null values, strips outer whitespace from this code only and compares it without case sensitivity. An unsupported or conflicting code stops import with exit 2 and `inconsistent_native_finish`.
+
+| Required `finish_reason` | Compatible `native_finish_reason` |
+|---|---|
+| `stop` | `stop`, `end_turn`, `stop_sequence`, `eos`, `eos_token` |
+| `length` or `max_tokens` | `length`, `max_tokens`, `max_output_tokens` |
+
+**Check `stop_reason` at the collector.** It can be a literal delimiter or token ID, so the importer leaves it uninterpreted. For a service whose contract requires one of exactly two reason codes, run this example on each reply before writing it. Stop the entire export if any check fails.
+
+~~~python
+def check_stop(reply):
+    reason = reply["stop_reason"]
+    finish = reply["finish_reason"]
+    if reason == "end_turn" and finish == "stop":
+        return
+    if reason == "max_tokens" and finish in ("length", "max_tokens"):
+        return
+    raise ValueError("unresolved service stop")
+~~~
+
+Choose the mapping from trusted service configuration. If the field instead names a matched delimiter, verify it against the configured stops and the service log. Even the literal string `max_tokens` can be a delimiter. Hold if you cannot establish the meaning. Reimport both exports after changing these checks.
+
+Before relying on a collector, send synthetic replies with a trailing newline and distinct Unicode spellings through its export step. Compare the decoded strings with the originals. A job cannot detect trimming or normalization that happened before both copies were saved.
+
+Check that **each task ID stays distinct** through storage and joins. For example, a case-insensitive lookup can merge `Agent` and `agent`, then copy one successful answer into both rows. Stop if the number of distinct storage keys differs from the task count. Use stable IDs such as `case-1` and `case-2`. Confirm intentional repeats against separate requests in the service log. Different task IDs count separately, even when the prompt and system message match.
 
 ### Check which model answered
 
@@ -92,7 +136,11 @@ For a replay, replace `--answers FILE --build LABEL` with `--replay candidate.pr
 
 `--expect-answers-sha256` takes 64 lowercase hexadecimal characters. It covers the **whole original file**, including other builds, whitespace, order and line endings. Older reports may lack this field. Use a digest retained from a trusted copy of that export. Computing it from an unverified candidate at check time defeats the check. A file digest alone cannot tell builds apart, and a changed file can evade the automatic reuse check. A replay compares the digest stored in the private record without rereading the export. Protect the private record and the job configuration. These checks cannot authenticate the labels or model weights.
 
-**Upgrading existing imports.** Reimport the original answer files or select both builds again from the same original export. Earlier private imports discarded service fields before checking them. Both v2 and preview v3 imports return `unsupported_record_reimport_or_rerun` on replay or use as a baseline. New private imports use v4 and retain SHA-256 digests for the file and available labels. Live GGUF records still use v2. Keep old records for historical reports. Changing a version field cannot recover the missing evidence.
+### Upgrade existing imports
+
+For a new release check, use the original service exports for **both** builds. If you have just one export and the other build's old decision, XML or private replay record, recover the missing export or collect a new pair. A candidate-only minimum can pass while losing a previously successful task. A receipt confirms a past decision without grading it again.
+
+Select both builds again if they share a single original export. Private imports use v4 and retain digests for the file and available labels. Earlier v4 records can still replay with the same suite and grader. They omit the original choice and native finish reason, so reimport the source file to apply those checks. A different suite or grader gives `different_suite_or_grader` first. With matching hashes, v2 and preview v3 imports give `unsupported_record_reimport_or_rerun`. Keep earlier records for historical reports. Changing a version field cannot recover the missing evidence.
 
 ### Verify the reference in a later job
 

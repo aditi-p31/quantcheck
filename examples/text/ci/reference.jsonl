@@ -1,0 +1,3 @@
+{"id":"parcel","prompt":"Route a missing parcel. Return one queue.","model":"router-v1","answer":"SHIPPING","finish_reason":"stop"}
+{"id":"refund","prompt":"Route a failed refund. Return one queue.","model":"router-v1","answer":"BILLING","finish_reason":"stop"}
+{"id":"login","prompt":"Route a lost password. Return one queue.","model":"router-v1","answer":"BILLING","finish_reason":"stop"}

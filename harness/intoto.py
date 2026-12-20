@@ -420,12 +420,13 @@ def build_statement(run_record, run_record_path, generations_path, scored_path, 
         raise ValueError(f"scored file is for {scored['tag']}, run record for {tag}")
     if (type(scored.get("threshold", SCREEN_THRESHOLD)) is not int
             or scored.get("threshold", SCREEN_THRESHOLD) != SCREEN_THRESHOLD):
-        raise ValueError(f"scored threshold {scored['threshold']} is not the screen threshold {SCREEN_THRESHOLD}")
+        raise ValueError(f"expected the screen threshold {SCREEN_THRESHOLD} in scored results")
     n_tasks, n_pass = len(per_task), sum(1 for v in per_task.values() if v is True)
     passed = n_pass >= SCREEN_THRESHOLD
     for key, want in (("n_tasks", n_tasks), ("n_pass", n_pass), ("passed", passed)):
         if key in scored and (type(scored[key]) is not type(want) or scored[key] != want):
-            raise ValueError(f"scored {key} {scored[key]!r} disagrees with its per-task results ({want!r})")
+            # Malformed summaries can include private response text.
+            raise ValueError(f"scored {key} disagrees with its per-task results")
     with open(generations_path, encoding="utf-8") as generations:
         gen_ids = []
         for line in generations:
@@ -687,6 +688,15 @@ def verify_run(directory, model_sha256=None):
 
 # ---------------------------------------------------------------- command line
 
+class ExpectedModel(argparse.Action):
+    """Do not let a second set of CI options replace the required model."""
+    def __call__(self, parser, namespace, value, option_string=None):
+        previous = getattr(namespace, self.dest, None)
+        if previous is not None and previous != value:
+            parser.error("conflicting --model-sha256 values")
+        setattr(namespace, self.dest, value)
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -710,7 +720,8 @@ def main(argv=None):
     c.add_argument("--fetch", action="store_true", help="also download linked files and compare digests")
     v = sub.add_parser("verify-run", help="check a local QuantCheck screen and its recorded verdict offline")
     v.add_argument("directory")
-    v.add_argument("--model-sha256", help="require this exact model-layer digest (64 lowercase hex digits)")
+    v.add_argument("--model-sha256", action=ExpectedModel,
+                   help="require this exact model-layer digest (64 lowercase hex digits)")
     v.add_argument("--fail-on-flag", action="store_true", help="exit 3 for a consistent but flagged screen")
     a = ap.parse_args(argv)
 

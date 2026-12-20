@@ -108,6 +108,52 @@ def label_hash(label):
     return sha(label.encode("utf-8"))
 
 
+def looks_like_chat_choice(choice):
+    if not isinstance(choice, dict):
+        return False
+    message = choice.get("message")
+    return (isinstance(choice.get("delta"), dict)
+            or (isinstance(message, dict) and ("role" in message or "content" in message)))
+
+
+def check_native_finish(obj, finish):
+    """Check an optional provider enum. A stop_reason can be a literal delimiter or token ID."""
+    native = obj.get("native_finish_reason")
+    if native is None:
+        return
+    reason = "inconsistent_native_finish"
+    require(isinstance(native, str), reason)
+    native = native.strip().lower()
+    if finish == "stop":
+        require(native in ("stop", "end_turn", "stop_sequence", "eos", "eos_token"), reason)
+    else:
+        require(finish in ("length", "max_tokens")
+                and native in ("length", "max_tokens", "max_output_tokens"), reason)
+
+
+def check_chat_choice(row):
+    """Check a retained chat completion before discarding its original choice."""
+    if "choices" not in row:
+        return
+    choices = row["choices"]
+    # Some task sets include multiple-choice options under the same field name.
+    if row.get("object") != "chat.completion" and not (
+            isinstance(choices, list) and any(looks_like_chat_choice(c) for c in choices)):
+        return
+    reason = "inconsistent_chat_choice"
+    require(isinstance(choices, list) and len(choices) == 1 and isinstance(choices[0], dict), reason)
+    choice = choices[0]
+    message = choice.get("message")
+    index = choice.get("index", 0)
+    require(type(index) is int and index == 0 and isinstance(message, dict)
+            and isinstance(message.get("content"), str) and message["content"] == row["answer"]
+            and choice.get("finish_reason") == row["finish_reason"] and message.get("audio") is None, reason)
+    for obj in (choice, message):
+        check_native_finish(obj, row["finish_reason"])
+        require(llama.assistant_text_only(obj) and llama.completion_metadata_ok(obj)
+                and not (obj.get("truncated") and row["finish_reason"] == "stop"), reason)
+
+
 def import_answers(path, tasks, build):
     """Ground each saved answer in the exact task input, even for reordered files."""
     rows = {}
@@ -145,6 +191,8 @@ def import_answers(path, tasks, build):
         # A flattened export might contain a plausible answer copied from a
         # streaming chunk or a failed request. Check before reducing the row.
         require(llama.completion_metadata_ok(row), "incomplete_response")
+        check_native_finish(row, row["finish_reason"])
+        check_chat_choice(row)
         capped = row["finish_reason"] in ("length", "max_tokens")
         features = row.get("features", {})
         require(isinstance(features, dict)

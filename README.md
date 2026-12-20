@@ -18,6 +18,13 @@ python3 examples/text/demo.py
 
 Both synthetic builds pass two of three tasks. One previously passing task fails and another recovers. The example verifies that the optional regression gate catches this change even when totals stay flat. No model or downloads are needed.
 
+**Adding a release check?** The demo exits 0 when it reproduces the failure.
+[Try a CI job with two service exports](examples/text/ci/README.md) to get
+the actual release exit code and a JUnit report without running a model.
+For jobs consuming stored text or code results, [check the current decision](examples/ci/README.md)
+and keep each attempt separate. A help request can also exit 0.
+For review after the worker is gone, [confirm a saved decision](examples/ci/README.md#confirm-a-saved-decision) using the protected inputs and receipt digest.
+
 This repository includes the audit dataset behind [*Broken on Arrival: Non-Functional Quantized LLM Artifacts in Public Model Registries and How to Catch Them*](https://arxiv.org/abs/2609.05881), Aditi Patodiya, 2026. In the paper's census, the code screen flagged all seven non-functional official Ollama tags. None of the 66 sampled tags that passed was non-functional. The new text tasks are engineering examples and have no calibrated pass rate.
 
 ## Quick start with a local code model
@@ -38,9 +45,12 @@ the current state of a registry tag.
 
 - For a CI check add `--model-sha256 HEX` with the expected 64 lowercase
   hex digits from an independent source, plus `--fail-on-flag`. Use the
-  model layer digest, distinct from the manifest digest.
+  model layer digest, distinct from the manifest digest. Conflicting
+  `--model-sha256` arguments stop the job before verification with exit 2.
 - A valid record exits 0 by default. With the flag, a score below 9 returns
   3. Exit 1 means verification failed. Exit 2 indicates a usage error.
+  Use only the JSON from this invocation. Keep the reported model,
+  template and manifest digests private. This command writes no JUnit.
 - To compare saved manifests against seven historical model layers, see the
   [offline digest examples](examples/digests/README.md). A changed digest
   is a reason to screen again. A match alone cannot establish quality.

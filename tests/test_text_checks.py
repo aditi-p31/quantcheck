@@ -101,6 +101,15 @@ class SuiteTests(unittest.TestCase):
                 with self.subTest(name=name, value=value):
                     self.reject(dict(self.task, checks={name: value}))
 
+    def test_raw_one_of_is_a_standalone_list_of_distinct_valid_replies(self):
+        for value in (None, False, [], "one", {}, [""], [" \t"], ["\0"], ["\ud800"],
+                      ["one", "one"], ["one", False], [["one"]], ["one", {}]):
+            with self.subTest(value=value):
+                self.reject(dict(self.task, checks={"raw_one_of": value}))
+                with self.assertRaises(ValueError):
+                    result("one", raw_one_of=value)
+        self.reject(dict(self.task, checks={"raw_one_of": ["one"], "exact": "one"}))
+
     def test_private_errors(self):
         secret = "SENSITIVE-RECORD"
         self.write(dict(self.task, id=secret, prompt=secret, checks={secret: secret}))
@@ -115,6 +124,14 @@ class SuiteTests(unittest.TestCase):
 
 
 class GradingTests(unittest.TestCase):
+    def test_raw_one_of_keeps_whitespace_case_and_unicode(self):
+        allowed = ["Été", "July", "July\n", " 8 "]
+        for reply in allowed:
+            self.assertTrue(result(reply, raw_one_of=allowed)["passed"])
+            self.assertEqual(result(reply, "length", raw_one_of=allowed)["failed"], ["truncated"])
+        for reply in ("Été\u00a0", "E\u0301té", "july", "July\r\n", "\tJuly", "8", "July?"):
+            self.assertEqual(result(reply, raw_one_of=allowed)["failed"], ["raw_one_of"])
+
     def test_exact_preserves_internal_whitespace_case_and_unicode(self):
         self.assertTrue(result("  \nÉté ☀\t", exact="Été ☀")["passed"])
         for answer in ("été ☀", "Été  ☀", "E\u0301té ☀", "Été ☀.", "Here: Été ☀"):
@@ -214,7 +231,18 @@ class BundledTasks(unittest.TestCase):
         tasks = tc.load_tasks(EXAMPLES)
         self.assertEqual(len(tasks), 16)
         self.assertEqual(set(refs), {t["id"] for t in tasks})
-        self.assertEqual({c for t in tasks for c in t["checks"]}, set(tc.CHECK_NAMES))
+        # The original suite stays unchanged. The rule guide adds a strict route.
+        guide = EXAMPLES.with_name("CONTRACT.md").read_text(encoding="utf-8")
+        examples = guide.split("```jsonl\n", 1)[1].split("```", 1)[0]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "guide.jsonl"
+            path.write_text(examples, encoding="utf-8")
+            custom = tc.load_tasks(path)
+        self.assertEqual({c for t in tasks + custom for c in t["checks"]}, set(tc.CHECK_NAMES))
+        route, = (task for task in custom if task["id"] == "route")
+        for answer in ("RETURNS", "RMA"):
+            self.assertTrue(tc.grade(route, answer, "stop")["passed"])
+        self.assertFalse(tc.grade(route, "RETURNS\n", "stop")["passed"])
         prompts = compare_fp16.load_prompts(EXAMPLES)
         self.assertEqual(len(prompts), len(tasks))
         for task, prompt in zip(tasks, prompts):

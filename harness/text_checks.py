@@ -5,7 +5,7 @@ import math
 import unicodedata
 
 
-CHECK_NAMES = ("exact", "json_equals", "contains", "excludes",
+CHECK_NAMES = ("exact", "raw_one_of", "json_equals", "contains", "excludes",
                "line_count", "bullet_count", "max_words")
 FAILURE_CODES = ("truncated", "invalid_finish", "invalid_answer", "empty_answer",
                  "invalid_json") + CHECK_NAMES
@@ -82,6 +82,9 @@ def _line(value):
 
 
 def _rules(checks, answer):
+    if "raw_one_of" in checks:
+        # Compare the decoded reply exactly as a downstream label lookup sees it.
+        return [] if answer in checks["raw_one_of"] else ["raw_one_of"]
     text = answer.strip()
     failed = []
     if "exact" in checks and text != checks["exact"]:
@@ -118,7 +121,9 @@ def _validate_checks(checks):
         if key in checks:
             _require(type(checks[key]) is int and checks[key] > 0,
                      "counts must be positive integers")
-    for key in ("contains", "excludes"):
+    if "raw_one_of" in checks:
+        _require(len(checks) == 1, "raw_one_of must be the only check")
+    for key in ("contains", "excludes", "raw_one_of"):
         if key in checks:
             terms = checks[key]
             _require(type(terms) is list and terms and all(_text(x) for x in terms)

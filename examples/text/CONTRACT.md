@@ -9,6 +9,7 @@ Save one JSON object per line in UTF-8. Keep the file private if it contains int
 ```jsonl
 {"id":"arrival","prompt":"Return only the train's arrival time in HH:MM. It departs at 08:40 and travels for 35 minutes.","checks":{"exact":"09:15"}}
 {"id":"status","prompt":"Order 007 has shipped. Output only JSON with keys id (string) and shipped (boolean).","checks":{"json_equals":{"id":"007","shipped":true}}}
+{"id":"route","prompt":"Route a return to RETURNS or RMA. Reply with one label only, without spaces or a final newline.","checks":{"raw_one_of":["RETURNS","RMA"]}}
 ```
 
 All specified checks must pass. Blank lines, unknown fields, duplicate JSON keys, invalid rules and repeated IDs stop loading. Check your own expected answers before running models. The loader detects some contradictory rules, including an exact reference that fails another check.
@@ -16,6 +17,7 @@ All specified checks must pass. Blank lines, unknown fields, duplicate JSON keys
 | Rule | Value | Pass condition |
 |---|---|---|
 | `exact` | Nonempty string without outer whitespace | The stripped reply matches exactly, including case, punctuation and internal spacing. |
+| `raw_one_of` | List of distinct nonblank strings, used as the only check | The complete decoded reply matches one listed string, including all whitespace and line endings. |
 | `json_equals` | Nonempty object or array | The entire reply parses as JSON. Every key, value, type and array position matches. Object key order is free. |
 | `contains` | List of distinct nonblank strings | Every literal substring occurs with matching case. |
 | `excludes` | List of distinct nonblank strings | No listed literal substring occurs with matching case. |
@@ -23,7 +25,9 @@ All specified checks must pass. Blank lines, unknown fields, duplicate JSON keys
 | `bullet_count` | Positive integer | Exactly this many lines after stripping outer whitespace, each starting with a hyphen and a space followed by nonblank text. |
 | `max_words` | Positive integer | At most this many whitespace-separated tokens. A standalone bullet marker counts as one. |
 
-Literal checks examine the original response with no regular expressions or Unicode normalization. A substring can match inside another word. A whitespace count does not segment languages that omit word spaces. For strict labels or data extraction prefer `exact` or `json_equals`. These checks cannot judge factual accuracy beyond the specified constraints.
+Choose the rule that matches the receiving system. For a strict queue lookup, the route example accepts `RETURNS` and `RMA`. It rejects `rma`, `RMA-QUEUE` and `"RETURNS\n"` (a label followed by a newline). Use a one-item list for a single strict label. If the receiver also accepts a final newline, list that variant explicitly. Preserve the original answer in the export. The grader cannot recover whitespace stripped by the collector. Use `exact` when outer whitespace should be ignored and `json_equals` for structured values.
+
+Literal checks examine the original response with no regular expressions or Unicode normalization. A substring can match inside another word. A whitespace count does not segment languages that omit word spaces. These checks cannot judge factual accuracy beyond the specified constraints.
 
 For example, a reply of “North Gate stays closed at 16:30.” contains both “North Gate” and “16:30” but reverses the meaning of the notice. The bundled task now requires the complete sentence “North Gate reopens at 16:30.” The packing list also fixes the item order and spelling so pluralized names cannot pass by substring alone.
 

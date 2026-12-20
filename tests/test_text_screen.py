@@ -52,6 +52,26 @@ class TextScreenTests(unittest.TestCase):
     def save(self):
         return self.cli("--answers", self.answers, "--save", self.saved)
 
+    def test_strict_route_holds_padded_reply_on_import_and_replay(self):
+        self.tasks[0]["checks"] = {"raw_one_of": ["secret-answer", "secret-alias"]}
+        self.lines("tasks", self.tasks)
+        self.rows[1]["answer"] = "[1]"
+        self.lines("responses", self.rows)
+        self.assertEqual(self.save()["passed"], 2)
+        gate = ["--baseline", self.saved, "--fail-on-regression"]
+        self.rows[0]["answer"] = "secret-alias"
+        self.lines("responses", self.rows)
+        self.assertEqual(self.cli("--answers", self.answers, *gate)["passed"], 2)
+        self.rows[0]["answer"] += "\n"
+        self.lines("responses", self.rows)
+        saved, xml = self.root / "candidate.json", self.root / "report.xml"
+        report = self.cli("--answers", self.answers, "--save", saved, "--junit", xml, *gate, code=1)
+        self.assertEqual(report["failure_counts"], {"raw_one_of": 1})
+        self.assertEqual(report["gates_failed"], ["new_failure"])
+        self.assertEqual(report, self.cli("--replay", saved, *gate, code=1))
+        self.assertNotIn(b"secret-", xml.read_bytes())
+        self.assertEqual(ET.parse(xml).find("./testcase/failure").text, "raw_one_of")
+
     def test_replay_regrades_private_payload(self):
         report = self.save()
         self.assertEqual(report["failure_counts"], {"json_equals": 1})

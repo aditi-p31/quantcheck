@@ -52,6 +52,52 @@ class ImportEvidenceTests(unittest.TestCase):
         with self.subTest(field="cached_tokens"):
             self.check_import(2, usage=dict(USAGE, prompt_tokens_details={"cached_tokens": 9}))
 
+    def test_retained_chat_choice_must_match_selected_answer(self):
+        msg = dict(role="assistant", content="NORTH")
+        choice = dict(message=msg, index=0, finish_reason="stop")
+        self.check_import(0, object="chat.completion", choices=[choice])
+        self.check_import(0, choices=[choice])
+        self.check_import(1, choices=[dict(choice, finish_reason="length")], finish_reason="length")
+        for bad in (dict(msg, content="NORTH\n"), dict(msg, role="user"), dict(msg, status="failed"),
+                    dict(msg, refusal="refused"), dict(msg, tool_calls=[{}]), dict(msg, truncated=True)):
+            with self.subTest(message=bad):
+                self.check_import(2, choices=[dict(choice, message=bad)])
+        for wrong in (None, [], [choice, choice], [3], [dict(choice, message=None)],
+                      [dict(choice, finish_reason="length")], [dict(choice, index=False)]):
+            with self.subTest(choices=wrong):
+                self.check_import(2, object="chat.completion", choices=wrong)
+        self.check_import(2, choices=[{"delta": msg}])
+
+    def test_native_finish_must_agree_before_reducing_a_reply(self):
+        msg = dict(role="assistant", content="NORTH")
+        choice = dict(message=msg, finish_reason="stop", native_finish_reason="length")
+        self.check_import(2, choices=[choice])
+        self.check_import(2, choices=[dict(choice, native_finish_reason="stop",
+                                           message=dict(msg, native_finish_reason="max_tokens"))])
+        self.check_import(2, native_finish_reason="length", choices=[dict(choice, native_finish_reason="stop")])
+        for bad in ("MAX_TOKENS", " length ", "max_output_tokens", "content_filter", "error",
+                    "tool_calls", "unknown", "", 0, {"code": "length"}):
+            with self.subTest(reason=bad):
+                self.check_import(2, native_finish_reason=bad)
+        self.check_import(2, finish_reason="length", native_finish_reason="stop")
+        self.check_import(1, finish_reason="max_tokens", native_finish_reason="length")
+        self.check_import(1, finish_reason="length", native_finish_reason="MAX_OUTPUT_TOKENS")
+
+    def test_native_stop_enum_and_literal_stops_are_distinct(self):
+        for end in (None, "STOP", "end_turn", "stop_sequence", "eos", "eos_token"):
+            with self.subTest(reason=end):
+                self.check_import(0, native_finish_reason=end)
+        self.check_import(0, stop_reason=32001)
+        self.check_import(0, stop_reason="max_tokens", native_finish_reason="stop_sequence")
+        self.check_import(0, metadata={"native_finish_reason": "length"})
+        self.check_import(0, choices=[{"label": "A", "native_finish_reason": "length"}])
+
+    def test_flat_export_with_task_options_still_imports(self):
+        self.check_import(0, object="chat.completion")
+        self.check_import(0, choices=["NORTH", "SOUTH"])
+        self.check_import(0, choices=[dict(label="A", message="NORTH"), dict(label="B", message="SOUTH")])
+        self.check_import(0, choices=[{"message": {"label": "NORTH"}}, {"message": {"label": "SOUTH"}}])
+
     def test_complete_responses_with_optional_metadata(self):
         self.check_import(0)
         self.check_import(0, status="completed", incomplete_details=None, error=None)

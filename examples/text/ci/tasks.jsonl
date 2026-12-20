@@ -1,0 +1,3 @@
+{"id":"parcel","prompt":"Route a missing parcel. Return one queue.","checks":{"exact":"SHIPPING"}}
+{"id":"refund","prompt":"Route a failed refund. Return one queue.","checks":{"exact":"BILLING"}}
+{"id":"login","prompt":"Route a lost password. Return one queue.","checks":{"exact":"ACCESS"}}
