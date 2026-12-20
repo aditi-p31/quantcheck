@@ -49,6 +49,8 @@ export checks the same evidence again and adds no independent observation.
 
 ## Use your own exports
 
+For saved request/response pairs, [convert each build to a private answer file](../README.md#convert-saved-chat-completions) first. The job checks the digest of that converted file.
+
 When changing the grader or service collector, [check the service export](../README.md#check-the-service-export)
 and [reimport both builds](../README.md#upgrade-existing-imports).
 Check any provider-specific `stop_reason` before exporting either build.

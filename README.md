@@ -4,9 +4,14 @@
 
 Check a quantized model before releasing it. Run one local model, compare a new build with an incumbent, or review recorded answers on a machine without a GPU.
 
+**[Try QuantCheck in your browser](https://huggingface.co/spaces/aditiPatodiya/quantcheck)** · [Walkthrough](https://huggingface.co/spaces/aditiPatodiya/quantcheck/blob/main/GUIDE.md)
+
+Choose **Same score** to see which six tasks changed between two 12/15 builds. Switch to **Text regression** to see how one trailing newline can change a routing decision. The audit uses recorded scores and the text examples use synthetic replies.
+
 | Start here | What you get |
 |---|---|
 | [Text and chat](examples/text/README.md) | Test a single GGUF or an answer export against product-specific checks. Compare by task, save a private record and export JUnit. |
+| [Saved chat completions](examples/text/README.md#convert-saved-chat-completions) | Convert paired requests and responses locally. Check task IDs, prompts and completion signals before comparing service builds. |
 | [Code models](#quick-start-with-a-local-code-model) | Run the 15-task Python screen through Ollama and EvalPlus, or verify archived evidence offline. |
 | [GGUF comparison](#checking-any-gguf-before-you-ship) | Compare perplexity, optionally KL divergence and prompt behavior against a full-precision reference. |
 
@@ -24,6 +29,8 @@ the actual release exit code and a JUnit report without running a model.
 For jobs consuming stored text or code results, [check the current decision](examples/ci/README.md)
 and keep each attempt separate. A help request can also exit 0.
 For review after the worker is gone, [confirm a saved decision](examples/ci/README.md#confirm-a-saved-decision) using the protected inputs and receipt digest.
+
+[Report a missed regression, false alarm or setup problem](https://github.com/aditi-p31/quantcheck/issues/new?template=screen.md). Use a public or synthetic example. Keep private prompts, responses and service exports local.
 
 This repository includes the audit dataset behind [*Broken on Arrival: Non-Functional Quantized LLM Artifacts in Public Model Registries and How to Catch Them*](https://arxiv.org/abs/2609.05881), Aditi Patodiya, 2026. In the paper's census, the code screen flagged all seven non-functional official Ollama tags. None of the 66 sampled tags that passed was non-functional. The new text tasks are engineering examples and have no calibrated pass rate.
 

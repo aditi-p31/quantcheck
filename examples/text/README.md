@@ -42,6 +42,8 @@ Some llama.cpp builds, including b10434 with Qwen2.5, omit one final LF when rep
 
 ## Test your own service without moving data
 
+Have paired chat requests and responses? [Convert them locally](#convert-saved-chat-completions) before grading. If you already have flat answer rows, start here.
+
 Use `--answers responses.jsonl` instead of `--model`. Export one record per task in any order. The ID, prompt and optional system message must agree exactly with the task file. Supply the final assistant text and the actual finish reason. Never replace a missing response with a guessed answer. Here is a complete one-task example.
 
 ```sh
@@ -57,6 +59,34 @@ Export one finished answer per row. Omit optional fields the service does not su
 When present, cached and audio prompt counts and reasoning, audio and prediction completion counts in `prompt_tokens_details` or `completion_tokens_details` must be nonnegative integers or null. Known counts must fit their parent or reported total. Detail fields can occur on the row or under `usage`. Repeated values must agree. For `--answers`, these checks apply to the selected rows. A service can legitimately report a cache hit. Validation cannot recover metadata a collector omitted.
 
 Valid finish reasons are `stop`, `length` and `max_tokens`. The last two indicate a length stop. To score the normal output of [compare_fp16](../../README.md#checking-any-gguf-before-you-ship), pass the task file to its `--prompts` option, then give this command the same file through `--tasks`, plus `--answers compare-report/answers.jsonl --build BUILD_LABEL`. The comparison tool's prompt heuristics and these task rules are separate.
+
+### Convert saved chat completions
+
+[`from_chat.py`](from_chat.py) takes a task file, one private JSONL file of request/response pairs and a **new** output path. It makes no model calls. Keep the original evidence private. Each JSON object has exactly three fields, a stable `task_id` from the collector and the actual `request` and `response` bodies. Never reconstruct the request from the expected task or match by line number.
+
+Try the following synthetic pair from the repository root in a POSIX shell.
+
+~~~sh
+work=$(mktemp -d "${TMPDIR:-/tmp}/quantcheck.XXXXXXXX") || exit 2
+cat > "$work/tasks.jsonl" <<'TASKS'
+{"id":"refund","prompt":"Route a failed refund.","checks":{"raw_one_of":["BILLING"]}}
+TASKS
+cat > "$work/captures.jsonl" <<'CAPTURES'
+{"task_id":"refund","request":{"messages":[{"role":"user","content":"Route a failed refund."}]},"response":{"object":"chat.completion","id":"run-1","model":"router-v2","choices":[{"index":0,"message":{"role":"assistant","content":"BILLING\n"},"finish_reason":"stop"}]}}
+CAPTURES
+python3 -ISB examples/text/from_chat.py "$work/tasks.jsonl" "$work/captures.jsonl" "$work/answers.jsonl" &&
+python3 -ISB harness/text_screen.py --tasks "$work/tasks.jsonl" --answers "$work/answers.jsonl" --expect-model router-v2 --min-passed 1
+~~~
+
+Conversion exits 0. The screen deliberately exits **1** because the reply ends with a newline. A label lookup that requires an exact match would reject it. To try a clean reply, remove `\n` from the capture example and rerun the whole block in a new directory.
+
+For your own collection, run the converter separately for each build. Use local files in a private directory outside source control. Keep HTTP headers, keys and credentials out of the captures.
+
+- Supply a single text user message with an optional preceding system message. Each message contains only `role` and `content`. Both must agree with the task. Use one completed, non-streaming `chat.completion` choice with assistant text, an actual finish reason, a reported model and a unique response ID per request.
+- The request can include `messages`, `model`, `stream` (false), `n` (1), `temperature`, `top_p`, `seed`, `stop`, `max_tokens`, `max_completion_tokens`, `frequency_penalty` and `presence_penalty`. Other fields, including tools, legacy functions and `response_format`, stop conversion. They can change the task. Use a collector that accounts for them instead of deleting the fields.
+- The converter preserves the response fields including `choices` and `usage`, moves the service ID to `response_id` and uses the task ID as `id`. The requested file appears only after the normal importer validates every row. An existing output or invalid input exits 2. Conversion alone makes no release decision.
+- A non-null `stop_reason` needs [provider-specific checks](#check-the-service-export). This adapter stops with `resolve_stop_reason`. Keep those original signals and use a collector that validates their meaning before creating flat exports.
+- For the [two-export CI job](ci/README.md#use-your-own-exports), record the SHA-256 of each **converted file** at trusted collection time. Retain the original capture digest and run settings separately. Check the original requests for changes in model names or decoding settings. The converter does not compare these across runs. Pin the weights, template and endpoint behind any model alias. Distinct IDs alone cannot prove fresh inference.
 
 ### Check the service export
 
