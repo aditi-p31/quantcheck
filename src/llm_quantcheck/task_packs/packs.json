@@ -21,9 +21,10 @@
    "default_min_passed": 17,
    "evidence": [
     "The default limit of quick is 80 percent of the tasks, rounded down: 17 of 22.",
-    "The real runs behind it used version 1 of this pack, with 20 tasks, on 2026-12-22 with Ollama 0.40.25 on one Mac.",
-    "Two unchanged builds of one model family passed 18 and 20 of 20. Seven runs with a defect made on purpose passed 0 to 8 of 20. One run with the system message dropped passed 19 of 20.",
-    "Two builds of one family are too few to call this limit settled. Version 2 has not been run on a real model yet."
+    "In real runs of this version, two unchanged builds passed 22 and 19 of 22. Seven runs with a defect made on purpose passed 0 to 11.",
+    "This limit does not catch a dropped system message: a run with one passed 19 of 22, as many as the smaller unchanged build. The option --min-system-passed 1 flags it.",
+    "The runs were made on 2026-12-22 on one Mac: one model family in two sizes, with Ollama 0.40.25, and the unchanged builds also with llama.cpp b10434.",
+    "Two builds of one family are too few to call this limit settled."
    ],
    "does_not_show": "how good the model is, or that it is fit for your use. Passing means only that these easy tasks gave the expected answers",
    "tasks": {

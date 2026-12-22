@@ -56,8 +56,9 @@ The bundled tasks are called packs. `quantcheck packs` lists them. `text`, `endp
 `--tasks builtin:NAME`. [The pack guide](packs.md) says what the tasks of each pack were written to
 find and what it does not show.
 
-On 2026-12-22 `quick` and `sweep` were run with version 1 of the packs on two small real models, with Ollama 0.40.25 on one
-Mac. Version 2 of `smoke` was not run on a real model yet. [Real runs](packs.md#real-runs) has the figures and their limits.
+On 2026-12-22 `quick` and `sweep` were run on two sizes of one small real model on one Mac: through Ollama 0.40.25, and on GGUF
+files with `llama-server` of llama.cpp b10434. No other model family, no hosted server, and nothing on Linux or Windows was run.
+[Real runs](packs.md#real-runs) has the figures and their limits.
 
 ## Check your own answers
 

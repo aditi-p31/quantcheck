@@ -767,8 +767,12 @@ def compare_folder(root, folder, index):
         return "index.json, options: %s is %s, but table.csv has %s columns for it" % (
             (SYSTEM_LIMIT,) + (("there", "no") if SYSTEM_LIMIT in index["options"] else ("missing", "the"))), None
     if head != ",".join(columns(index["options"])):
+        same = index["tool_version"] == __version__
         raise Stop("table.csv does not have the columns that this version of quantcheck writes, so nothing was compared. The "
-                   "sweep names quantcheck %s, and this is %s" % (ascii(index["tool_version"]), __version__))
+                   "sweep was made with quantcheck %s and this is %s%s. Check the folder with the version that made it, or make "
+                   "the sweep again in a new --out-dir" % (ascii(index["tool_version"]), __version__,
+                                                           ", so an earlier copy with the same version number made it, or "
+                                                           "table.csv was changed" if same else ""))
     if not (folder.path / TASKS).is_file():
         raise Stop("tasks.jsonl is missing")
     suite = outcome.Suite(root, folder.path / TASKS)

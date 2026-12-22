@@ -1,4 +1,7 @@
-"""The signs in saved answers: made-up texts for each definition, and the real answers in fixtures/real_answers."""
+"""The signs in saved answers: made-up texts for each definition, and the real answers in fixtures/real_answers.
+
+The files in that folder are answers to version 1 of the pack smoke, those in its folder v2 are answers to version 2.
+"""
 import json
 from pathlib import Path
 import sys
@@ -12,9 +15,9 @@ from pack_answers import PERFECT  # noqa: E402
 from test_packs import PackCase  # noqa: E402
 
 REAL = HERE / "fixtures/real_answers"
-NEW_PROMPT = {"say-yes", "small-sum", "birds-left"}  # the prompt changed after the real runs
-NEW = {"shop-address", "last-word"}
-# What passed version 1 of the pack in the real runs, for the runs that passed fewer than 18 tasks.
+NEW_PROMPT = {"say-yes", "small-sum", "birds-left"}  # the prompt changed after the runs of version 1
+NEW = {"shop-address", "last-word"}  # not in version 1
+# What passed version 1 of the pack in its real runs, for the runs that passed fewer than 18 tasks.
 PASSED = {
     "format-none": {"bigger-animal", "black-opposite", "pick-fruit", "small-sum"}, "format-llama2": set(),
     "format-no-answer-line": {"fruit-color", "bigger-animal", "say-marble", "black-opposite", "france-capital", "pick-fruit",
@@ -23,6 +26,27 @@ PASSED = {
     "bytes-128m-zero": {"triangle-sides", "own-name", "copy-count", "small-sum"}}
 FAILED = {"unchanged-1.5b": set(), "unchanged-0.5b": {"fruit-color", "pick-fruit"}, "format-control": set(),
           "format-no-system": {"own-name"}}
+# The runs of version 2: the failed tasks, or the passed ones after "only", and the signs that are not 0.
+SMALL = "fruit-color pick-fruit last-word"
+RANDOM = {"answers_at_token_limit": 22, "largest_identical_group": 22, "repeating_answers": 22, "failed_system_tasks": 3}
+V2 = {
+    "unchanged-1.5b": (22, "", {}), "unchanged-0.5b": (19, SMALL, {"failed_system_tasks": 1}),
+    "format-control": (22, "", {}), "format-no-system": (19, "own-name shop-address last-word", {"failed_system_tasks": 3}),
+    "format-none": (4, "only bigger-animal black-opposite pick-fruit small-sum",
+                    {"answers_at_token_limit": 15, "repeating_answers": 6, "failed_system_tasks": 3}),
+    "format-llama2": (0, "only", {"answers_at_token_limit": 4, "repeating_answers": 2, "answers_with_markers": 19,
+                                  "failed_system_tasks": 3}),
+    "format-no-answer-line": (11, "river-notice next-day count-to-five triangle-sides snow-color-es home-planet weekdays "
+                                  "copy-count birds-left copy-code copy-list", {"empty_answers": 10}),
+    "bytes-none": (22, "", {}), "bytes-4k-random": (0, "only", RANDOM), "bytes-8m-random": (0, "only", RANDOM),
+    "bytes-128m-random": (0, "only", RANDOM),
+    "bytes-128m-zero": (5, "only triangle-sides own-name shop-address copy-count small-sum",
+                        {"answers_at_token_limit": 4, "repeating_answers": 2, "failed_system_tasks": 1}),
+    "gguf-1.5b-q4_k_m": (22, "", {}), "gguf-1.5b-q3_k_m": (21, "last-word", {"failed_system_tasks": 1}),
+    "gguf-1.5b-q3_k_s": (21, "last-word", {"failed_system_tasks": 1}), "gguf-1.5b-q2_k": (21, "birds-left", {}),
+    "gguf-0.5b-q4_k_m": (19, SMALL, {"failed_system_tasks": 1}),
+    "gguf-0.5b-q3_k_m": (18, SMALL + " birds-left", {"failed_system_tasks": 1}),
+    "gguf-0.5b-q2_k": (18, SMALL + " birds-left", {"failed_system_tasks": 1})}
 
 
 def real(name):
@@ -148,6 +172,22 @@ class RealAnswerTests(PackCase):
         same = {t["id"] for t in self.tasks("smoke")} - NEW_PROMPT - NEW
         for name, failed in FAILED.items():
             self.assertEqual(self.grade_real(name), same - failed, name)
+
+    def test_the_answers_to_version_2_score_as_in_the_real_runs(self):
+        """A change of a rule or of a sign that changes the score of a real answer ends here."""
+        self.assertEqual(sorted(path.stem for path in (REAL / "v2").glob("*.jsonl")), sorted(V2))
+        tasks = [dict(task, system=task.get("system")) for task in self.tasks("smoke")]
+        ids = [task["id"] for task in tasks]
+        for name, (count, words, shown) in V2.items():
+            with self.subTest(name=name):
+                rows = real("v2/" + name)
+                self.assertEqual({tuple(row) for row in rows.values()}, {("id", "answer", "finish_reason")})
+                self.assertEqual(list(rows), ids)
+                passed = self.grade("smoke", lambda t: (rows[t["id"]]["answer"], rows[t["id"]]["finish_reason"]))
+                named = set(words.split()) - {"only"}
+                self.assertEqual((len(passed), passed), (count, named if words.startswith("only") else set(ids) - named))
+                found = signs.read(tasks, list(rows.values()), [n for n, i in enumerate(ids, 1) if i not in passed])
+                self.assertEqual(found, dict(dict.fromkeys(signs.NAMES, 0), system_tasks=3, **shown))
 
     def test_a_fenced_right_answer_fails_only_say_yes(self):
         """docs/packs.md says so."""

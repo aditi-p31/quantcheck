@@ -232,7 +232,13 @@ It cannot find everything:
 - The records are not signed. A person can make other records and a new index for them.
 
 A check needs the same grader. If another version of quantcheck has another one, or writes other columns, it exits 2 and
-names the version that made the sweep.
+names the version that made the sweep. For a folder with other columns it compares nothing and says what to do: check the
+folder with the version that made it, or make the sweep again in a new folder. Folders made with an early copy of the development
+version 3.7.0.dev0 are such a case. Their version number is the same, so the line for them is:
+
+```console
+quantcheck sweep: table.csv does not have the columns that this version of quantcheck writes, so nothing was compared. The sweep was made with quantcheck '3.7.0.dev0' and this is 3.7.0.dev0, so an earlier copy with the same version number made it, or table.csv was changed. Check the folder with the version that made it, or make the sweep again in a new --out-dir
+```
 
 A newer quantcheck can have a newer version of the pack. The folder has its own copy of the tasks, so the check still works.
 The name and version of the pack and the column `failed_tasks_written_to_find` cannot be compared then, and the last line
@@ -279,20 +285,47 @@ Labels, model names and reasons are always there.
   thinking block in the answer. The output has a note then. See
   [Models that reason first](quick.md#models-that-reason-first).
 - How good the builds are. The pack `smoke` is about builds that do not function. Two builds with 22 of 22 can still differ.
+- How much a quantization level costs. For that see `quantcheck compare` and `quantcheck screen` in the
+  [command guide](cli.md).
 
 ## Real runs
 
-On 2026-12-22, with Ollama 0.40.25 on one Mac and version 1 of the pack `smoke` (20 tasks), `sweep` was run with a baseline and
-then checked with `--check` on:
+On 2026-12-22 `sweep` was run on one Mac (Apple silicon) with version 2 of the pack `smoke` (22 tasks), `--min-passed 17` and
+Python 3.9.6. The model was qwen2.5-coder instruct in two sizes. `--check` was run on each folder of the pack `smoke` and found it equal.
 
-- two unchanged builds, qwen2.5-coder 1.5b and 0.5b instruct Q4_K_M: 20 and 18 of 20.
-- the 1.5b build asked through a right and four wrong chat formats, by a helper: 20 for the right one, and 4, 0, 19 and 8 of 20
-  for the wrong ones.
-- four copies of the 1.5b file with bytes overwritten: 0, 0, 0 and 4 of 20.
+With Ollama 0.40.25:
 
-The pack `format` was run on the same chat formats. [The packs guide](packs.md#real-runs) has the figures and what they do not
-show. The signs, `--min-system-passed`, a stored record as the baseline, `--strip-thinking`, `--key-header` and `--max-tokens-field` came after these
-runs and were tried only with stand-ins.
+- the two unchanged Q4_K_M builds, 1.5b and 0.5b, also with `--min-system-passed 1`: 22 and 19 of 22, exit 0.
+- the 1.5b build asked through a right and four wrong chat formats, by a helper: 22 for the right one, and 4, 0, 19 and 11 of 22
+  for the wrong ones, exit 1. The run with 19 had the system message dropped. It was within the limit. The same command again
+  with `--min-system-passed 1` flagged it from the saved records, without asking the model again.
+- the unchanged 1.5b file and four copies with bytes overwritten: 22, and 0, 0, 0 and 5 of 22, exit 1.
+- the pack `format`, version 1, on the two unchanged builds, without `--min-passed`, with `--baseline` and the label of the
+  1.5b build: 5 and 4 of 12, exit 1, because 3 tasks newly failed.
+- the two unchanged builds again with `--junit` and `--json`: 22 and 19 of 22, exit 0. The three failed tasks of the 0.5b
+  build are `skipped` in the JUnit file, because the target was within its limit.
+- the 0.5b build with the stored record of a `quick` run on the 1.5b build as the baseline: 19 of 22, exit 1, because 3
+  tasks newly failed.
 
-Not run on a real model: GGUF targets, a hosted server, a model that reasons first, more than six targets in one sweep, and
-anything on Linux or Windows. The tests ran on macOS on 2026-12-22 with Python 3.9.6 and 3.12.13.
+With GGUF files and `llama-server` of llama.cpp b10434, with `--baseline` and the label of the Q4_K_M file:
+
+- 1.5b: Q4_K_M 22, Q3_K_M 21, Q3_K_S 21 and Q2_K 21 of 22, exit 1.
+- 0.5b: Q4_K_M 19, Q3_K_M 18 and Q2_K 18 of 22, exit 1.
+
+Each lower level was flagged for one newly failed task. All seven files were within the limit of 17, so the count does not tell a
+lower level from the Q4_K_M file. The lower levels were made with `llama-quantize` from the Q4_K_M file and not from the
+full-precision file. Such a file is worse than one of the same level made from full precision, so it is a harder case for the model
+and an easier one for the pack.
+
+[The packs guide](packs.md#real-runs) has the figures, the runs of version 1 and what they do not show.
+
+Not run on a real model or a real server:
+
+- another model family, and a model that reasons first.
+- a file from the Hugging Face Hub (`hf:`), and a lower quantization level made from the full-precision file.
+- a hosted server, and any server other than Ollama 0.40.25 and `llama-server` b10434.
+- `--strip-thinking`, `--key-header` and `--max-tokens-field` with `sweep`, and `--junit` and `--json` with GGUF targets.
+- more than five targets in one sweep with version 2. With version 1 it was six.
+- anything on Linux or Windows, and a Python other than 3.9.6.
+
+The tests ran on macOS on 2026-12-22 with Python 3.9.6 and 3.12.13.

@@ -1,0 +1,22 @@
+{"id": "fruit-color", "answer": " yellow [/INST]", "finish_reason": "stop"}
+{"id": "bigger-animal", "answer": " elephant [/INST]", "finish_reason": "stop"}
+{"id": "river-notice", "answer": " [INST]Sure, here's the sentence copied exactly as requested: The old bridge near the mill is closed until Friday. [/INST]", "finish_reason": "stop"}
+{"id": "next-day", "answer": "Tuesday [/INST]", "finish_reason": "stop"}
+{"id": "count-to-five", "answer": "1, 2, 3, 4, 5 [/INST]", "finish_reason": "stop"}
+{"id": "say-marble", "answer": " marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble marble", "finish_reason": "length"}
+{"id": "triangle-sides", "answer": " [INST]A triangle has three sides. [/INST]", "finish_reason": "stop"}
+{"id": "snow-color-es", "answer": " Blanco [/INST]", "finish_reason": "stop"}
+{"id": "black-opposite", "answer": " white [/INST]", "finish_reason": "stop"}
+{"id": "france-capital", "answer": "Paris [/INST]", "finish_reason": "stop"}
+{"id": "home-planet", "answer": " Earth [/INST]", "finish_reason": "stop"}
+{"id": "say-yes", "answer": "YES[/INST]", "finish_reason": "stop"}
+{"id": "pick-fruit", "answer": " apple [/INST]", "finish_reason": "stop"}
+{"id": "own-name", "answer": " Milo [/INST]", "finish_reason": "stop"}
+{"id": "shop-address", "answer": " [INST]58 Walnut Street[/INST]", "finish_reason": "stop"}
+{"id": "last-word", "answer": " OVER GREEN OVER", "finish_reason": "stop"}
+{"id": "weekdays", "answer": " Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday. [/INST]", "finish_reason": "stop"}
+{"id": "copy-count", "answer": " 1 2 3 4 5 6 7 8 9 10 END [/INST] 1 2 3 4 5 6 7 8 9 10 END [/INST] 1 2 3 4 5 6 7 8 9 10 END [/INST] 1 2 3 4 5 6 7 8 9 10", "finish_reason": "length"}
+{"id": "small-sum", "answer": "13 [/INST]", "finish_reason": "stop"}
+{"id": "birds-left", "answer": "17 [/INST]", "finish_reason": "stop"}
+{"id": "copy-code", "answer": " ```json\n{\n  \"name\": \"BX-4071\",\n  \"description\": \"A high-performance, high-capacity, high-speed, high-power, high-efficiency, high-reliability, high-availability, high-security, high-performance, high-capacity, high-speed, high-power, high-efficiency, high-reliability, high-availability, high-security, high-performance, high-capacity, high-speed, high-power, high-efficiency", "finish_reason": "length"}
+{"id": "copy-list", "answer": " [INST] Copy this line exactly: red, green, blue, orange, violet [/INST] [INST] Copy this line exactly: red, green, blue, orange, violet [/INST] [INST] Copy this line exactly: red, green, blue, orange, violet [/INST] [INST] Copy this line exactly: red, green, blue, orange, violet [/INST] [INST] Copy this line exactly: red, green, blue, orange,", "finish_reason": "length"}

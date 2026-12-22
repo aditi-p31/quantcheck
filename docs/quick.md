@@ -3,7 +3,7 @@
 `quantcheck quick` asks one model 22 short tasks and shows which ones fail. The model is on a server that already
 runs, or in one GGUF file. You need no task file.
 
-All output on this page comes from a stand-in server with made-up answers. The command was also run on two small real
+All output on this page comes from a stand-in server with made-up answers. The command was also run on small real
 models, see [Real runs](#real-runs).
 
 ## Start
@@ -56,9 +56,10 @@ What the answers show, read by quick and not by the grader:
 
 Limits: at least 17 of 22 tasks must pass (the default of this pack, change it with --min-passed). With these limits the result is flagged.
 The default limit of quick is 80 percent of the tasks, rounded down: 17 of 22.
-The real runs behind it used version 1 of this pack, with 20 tasks, on 2026-12-22 with Ollama 0.40.25 on one Mac.
-Two unchanged builds of one model family passed 18 and 20 of 20. Seven runs with a defect made on purpose passed 0 to 8 of 20. One run with the system message dropped passed 19 of 20.
-Two builds of one family are too few to call this limit settled. Version 2 has not been run on a real model yet.
+In real runs of this version, two unchanged builds passed 22 and 19 of 22. Seven runs with a defect made on purpose passed 0 to 11.
+This limit does not catch a dropped system message: a run with one passed 19 of 22, as many as the smaller unchanged build. The option --min-system-passed 1 flags it.
+The runs were made on 2026-12-22 on one Mac: one model family in two sizes, with Ollama 0.40.25, and the unchanged builds also with llama.cpp b10434.
+Two builds of one family are too few to call this limit settled.
 
 <!-- quantcheck.card.v1 begin -->
 ### QuantCheck: saved answers against a task file
@@ -110,9 +111,10 @@ What the answers show, read by quick and not by the grader:
 
 Limits: at least 17 of 22 tasks must pass (the default of this pack, change it with --min-passed). With these limits the result is within_limits.
 The default limit of quick is 80 percent of the tasks, rounded down: 17 of 22.
-The real runs behind it used version 1 of this pack, with 20 tasks, on 2026-12-22 with Ollama 0.40.25 on one Mac.
-Two unchanged builds of one model family passed 18 and 20 of 20. Seven runs with a defect made on purpose passed 0 to 8 of 20. One run with the system message dropped passed 19 of 20.
-Two builds of one family are too few to call this limit settled. Version 2 has not been run on a real model yet.
+In real runs of this version, two unchanged builds passed 22 and 19 of 22. Seven runs with a defect made on purpose passed 0 to 11.
+This limit does not catch a dropped system message: a run with one passed 19 of 22, as many as the smaller unchanged build. The option --min-system-passed 1 flags it.
+The runs were made on 2026-12-22 on one Mac: one model family in two sizes, with Ollama 0.40.25, and the unchanged builds also with llama.cpp b10434.
+Two builds of one family are too few to call this limit settled.
 ```
 
 The order is always the same:
@@ -132,9 +134,9 @@ Progress lines and problems go to stderr.
 ## Limits and exit codes
 
 With the pack `smoke`, 17 of the 22 tasks must pass. That is 80 percent, rounded down. The output prints the
-[real figures](packs.md#what-the-smoke-pack-saw-in-a-real-run) behind this limit. They come from version 1 of the pack and
-from two unchanged builds of one model family, which are too few to call the limit settled. So read the failed tasks and the
-signs before you call a model broken, and also if the result is `within_limits`. Change the limit with `--min-passed N`.
+[real figures](packs.md#what-the-smoke-pack-saw-in-a-real-run) behind this limit. They come from two unchanged builds of one
+model family, which are too few to call the limit settled. So read the failed tasks and the signs before you call a model
+broken, and also if the result is `within_limits`. Change the limit with `--min-passed N`.
 
 With another pack or your own tasks there is no limit until you give one. Then the output has counts and no result, and the
 exit code is 0.
@@ -145,14 +147,15 @@ it asks anything. Then ask the old build again. With `--baseline` the limit of t
 record of a server and a record of a GGUF file cannot be compared.
 
 `--min-system-passed N` flags the run if fewer than N of the tasks with a system message passed. The pack `smoke` has 3 of
-them. In a real run with version 1 of the pack, a dropped system message failed only one of 20 tasks. A limit on the number of
-all passed tasks can miss that. With 1 as the value, a run in which all tasks with a system message fail is flagged:
+them. In a real run on 2026-12-22 a dropped system message failed these three and no other task, so 19 of 22 passed and the
+default limit did not catch it. With 1 as the value, a run in which all tasks with a system message fail is flagged, and that
+run was flagged too:
 
 ```sh
 quantcheck quick --model NAME --min-system-passed 1
 ```
 
-It is off unless you give it. If it is off and all these tasks failed, one line says how to turn it on. A task file without a system message refuses it.
+It is off unless you give it. The [packs guide](packs.md#pack-smoke) says why. If it is off and all these tasks failed, one line says how to turn it on. A task file without a system message refuses it.
 
 **Which limit gives which exit code.** This holds for `quick` and `sweep`:
 
@@ -194,8 +197,8 @@ sends no key. These are the default ports, as read on 2026-12-22:
 | 5001 | KoboldCpp | [wiki](https://github.com/LostRuins/koboldcpp/wiki) |
 | 5000 | text-generation-webui | [OpenAI API](https://github.com/oobabooga/text-generation-webui/blob/main/docs/12%20-%20OpenAI%20API.md) |
 
-The name comes from the port only. Another program can use the same port. Only Ollama was run with `quantcheck quick`, at
-another port with `--base-url`. The search itself was tried only with stand-ins. The settings of a server, such as `OLLAMA_HOST`, are not read.
+The name comes from the port only. Another program can use the same port. Of these servers only Ollama was run with
+`--base-url`, at another port. `llama-server` was run only through `--gguf`. The search itself was tried only with stand-ins. The settings of a server, such as `OLLAMA_HOST`, are not read.
 
 - One server found: the run goes on with it.
 - None or several: the command stops, says what it found and what to pass.
@@ -325,16 +328,29 @@ although the model may work. The output has a note in that case. See [Models tha
 
 ## Real runs
 
-On 2026-12-22, with version 1 of the pack `smoke` (20 tasks) and Ollama 0.40.25 on one Mac, `quick` was run on:
+On 2026-12-22 `quick` was run on one Mac (Apple silicon) with version 2 of the pack `smoke` (22 tasks) and Python 3.9.6. The
+model was qwen2.5-coder instruct Q4_K_M in two sizes.
 
-- qwen2.5-coder 1.5b instruct Q4_K_M, unchanged: 20 of 20.
-- qwen2.5-coder 0.5b instruct Q4_K_M, unchanged: 18 of 20. The limit was every task then, so the result was flagged.
-- The 1.5b build asked without a chat format, through a helper: 4 of 20.
-- Two copies of the 1.5b file with 8 MiB and 128 MiB of random bytes written into them: 0 of 20 each.
+| What was asked | Runtime | Passed | Exit |
+|---|---|---|---|
+| 1.5b, unchanged | Ollama 0.40.25 | 22 of 22 | 0 |
+| 0.5b, unchanged, with `--show-answers`, `--json` and `--junit` | Ollama 0.40.25 | 19 of 22 | 0 |
+| 1.5b, system message dropped by a helper | Ollama 0.40.25 | 19 of 22 | 0, with the hint |
+| the same with `--min-system-passed 1` | Ollama 0.40.25 | 19 of 22 | 1 |
+| 1.5b, 8 MiB of random bytes written into a copy of the file | Ollama 0.40.25 | 0 of 22 | 1 |
+| 1.5b, unchanged file with `--gguf`, `--json` and `--junit` | `llama-server` of llama.cpp b10434 | 22 of 22 | 0 |
+| 0.5b, unchanged, with `--strip-thinking`. The model sent no thinking block and no answer changed | Ollama 0.40.25 | 19 of 22 | 0 |
+| 0.5b, unchanged, with `--max-tokens-field max_completion_tokens`. The server accepted the field | Ollama 0.40.25 | 19 of 22 | 0 |
 
-`--list` and the files of `--junit` and `--json` were tried there too. [The packs guide](packs.md#real-runs) has all runs and
-their limits. The signs, the limit of 17, `--min-system-passed`, `--strip-thinking`, `--key-header` and
-`--max-tokens-field` came after these runs.
+`--list` was run too. [The packs guide](packs.md#real-runs) has all runs, also those of version 1, and their limits.
 
-Not run on a real model: `--gguf`, `--baseline`, a hosted server, a model that reasons first, and anything on Linux or
-Windows. The tests ran on macOS on 2026-12-22 with Python 3.9.6 and 3.12.13.
+Not run on a real model or a real server:
+
+- another model family, and a model that reasons first.
+- a file from the Hugging Face Hub (`hf:`), and any lower quantization level. `sweep` was run on levels made from the Q4_K_M
+  file, see the packs guide.
+- a hosted server, and any server other than the two in the table.
+- `--baseline` and `--key-header`, and `--strip-thinking` on a model that sends a thinking block.
+- anything on Linux or Windows, and a Python other than 3.9.6.
+
+The tests ran on macOS on 2026-12-22 with Python 3.9.6 and 3.12.13.

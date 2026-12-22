@@ -182,7 +182,7 @@ class RunTests(QuickCase):
     def test_the_evidence_behind_the_default_limit_is_printed(self):
         server = self.serve({"tiny": all_but("small-sum")})
         ask = ("--base-url", server.url, "--model", "tiny", "--out-dir")
-        words = "Two builds of one family are too few to call this limit settled. Version 2 has not been run on a real model yet."
+        words = "Two builds of one family are too few to call this limit settled."
         self.assertIn(words, self.call(*ask, "a")[1])
         self.assertNotIn(words, self.call(*ask, "b", "--min-passed", 20)[1])
         self.assertIn("a low count on this pack is not a sign of a defect", self.call(*ask, "c", "--pack", "format")[1])
@@ -350,6 +350,22 @@ class SystemLimitTests(QuickCase):
             self.assertEqual(set(data["limits"]), {"minimum_passed", "baseline", "fail_on_regression"})
             self.assertFalse({"minimum_system_passed", "system_passed"} & set(data["targets"][0]))
             self.assertEqual(list(suite.iter("property")), [])
+
+    def test_the_hint_comes_only_if_no_task_with_a_system_message_passed(self):
+        models = {"p%d" % passed: all_but(*SYSTEM[passed:]) for passed in range(4)}
+        server = self.serve(models)
+        words = "give %s--min-system-passed 1, a limit of quick and sweep, not of the text screen."
+        for passed, model in enumerate(models):
+            code, out, _, _ = self.ask(server, model, model)
+            self.assertEqual((code, words % "" in out), (0, passed == 0), out)
+            self.assertEqual("  %d of the 3 tasks with a system message failed\n" % (3 - passed) in out, passed < 3)
+        targets = [x for model in models for x in ("--target", "%s=%s %s" % (model, server.url, model))]
+        code, out, _ = self.call(*targets, "--min-passed", 17, "--out-dir", "s", command="sweep")
+        self.assertEqual(code, 0)
+        self.assertIn("\nNote: every task with a system message failed for p0. To make this fail the sweep, "
+                      + words % "the same command with ", out)
+        code, out, _ = self.call(*targets[2:], "--min-passed", 17, "--out-dir", "t", command="sweep")
+        self.assertEqual((code, "Note: every task" in out), (0, False))
 
     def test_a_value_that_does_not_fit(self):
         server = self.serve({"m": good})

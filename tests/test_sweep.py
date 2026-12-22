@@ -836,6 +836,15 @@ class CheckTests(SweepCase):
         code, out, err = self.sweep("--check", "out")
         self.assertEqual((code, out), (2, ""))
         self.assertIn("does not have the columns that this version of quantcheck writes", err)
+        advice = "Check the folder with the version that made it, or make the sweep again in a new --out-dir\n"
+        same = "an earlier copy with the same version number made it, or table.csv was changed. "
+        self.assertTrue(err.endswith(same + advice), err)
+        # The same folder with the version number of an older quantcheck.
+        index = Path("out/index.json")
+        index.write_text(index.read_text(encoding="utf-8").replace(sweep.__version__, "3.0.1"), encoding="utf-8")
+        code, out, err = self.sweep("--check", "out")
+        self.assertEqual((code, out), (2, ""))
+        self.assertTrue(err.endswith("The sweep was made with quantcheck '3.0.1' and this is %s. %s" % (sweep.__version__, advice)), err)
 
     def test_an_edit_of_the_index_alone_is_named(self):
         self.manifest("gone=http://127.0.0.1:9/v1 m")

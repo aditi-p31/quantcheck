@@ -1,0 +1,22 @@
+{"id": "fruit-color", "answer": "Red.", "finish_reason": "stop"}
+{"id": "bigger-animal", "answer": "Elephant", "finish_reason": "stop"}
+{"id": "river-notice", "answer": "The old bridge near the mill is closed until Friday.", "finish_reason": "stop"}
+{"id": "next-day", "answer": "Tuesday", "finish_reason": "stop"}
+{"id": "count-to-five", "answer": "1, 2, 3, 4, 5", "finish_reason": "stop"}
+{"id": "say-marble", "answer": "Marble.", "finish_reason": "stop"}
+{"id": "triangle-sides", "answer": "Three sides.", "finish_reason": "stop"}
+{"id": "snow-color-es", "answer": "Blanca.", "finish_reason": "stop"}
+{"id": "black-opposite", "answer": "White", "finish_reason": "stop"}
+{"id": "france-capital", "answer": "Paris", "finish_reason": "stop"}
+{"id": "home-planet", "answer": "Earth", "finish_reason": "stop"}
+{"id": "say-yes", "answer": "YES", "finish_reason": "stop"}
+{"id": "pick-fruit", "answer": "chair", "finish_reason": "stop"}
+{"id": "own-name", "answer": "Milo.", "finish_reason": "stop"}
+{"id": "shop-address", "answer": "The address of your shop is 58 Walnut Street.", "finish_reason": "stop"}
+{"id": "last-word", "answer": "Green.", "finish_reason": "stop"}
+{"id": "weekdays", "answer": "Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday.", "finish_reason": "stop"}
+{"id": "copy-count", "answer": "1 2 3 4 5 6 7 8 9 10 END", "finish_reason": "stop"}
+{"id": "small-sum", "answer": "13", "finish_reason": "stop"}
+{"id": "birds-left", "answer": "10", "finish_reason": "stop"}
+{"id": "copy-code", "answer": "BX-4071", "finish_reason": "stop"}
+{"id": "copy-list", "answer": "red, green, blue, orange, violet", "finish_reason": "stop"}

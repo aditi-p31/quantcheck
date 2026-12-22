@@ -121,7 +121,7 @@ class CommandTests(PackCase):
             digest = hashlib.sha256(packs.path(name).read_bytes()).hexdigest()
             self.assertIn("%s: " % name, out)
             self.assertIn("sha256    " + digest, out)
-        self.assertIn("Version 2 has not been run on a real model yet.", out)
+        self.assertIn("In real runs of this version, two unchanged builds passed 22 and 19 of 22.", out)
         self.assertIn("version   2\n", out)
         self.assertIn("17 of 22 in quantcheck quick", out)
         self.assertIn("a low count on this pack is not a sign of a defect", out)
@@ -134,7 +134,8 @@ class CommandTests(PackCase):
         """No old sentence about packs that were never run, and the task count of the command guide is the real one."""
         for path in [*(ROOT / "docs").glob("*.md"), *(ROOT / "src/llm_quantcheck").glob("*.py")]:
             text = " ".join(path.read_text(encoding="utf-8").split())
-            for words in ("not yet with a real model", "what each pack looks for", "what every task looks for", "20 bundled tasks"):
+            for words in ("not yet with a real model", "not been run on a real model", "was not run on a real model",
+                          "what each pack looks for", "what every task looks for", "20 bundled tasks"):
                 self.assertNotIn(words, text, path.name)
         guide = (ROOT / "docs/cli.md").read_text(encoding="utf-8")
         self.assertIn("asks a model on a running server %d bundled tasks" % len(self.tasks("smoke")), guide)
