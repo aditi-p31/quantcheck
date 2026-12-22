@@ -1,0 +1,115 @@
+# Uses action.yml from this checkout with the bundled example data.
+name: Test the action
+
+on:
+  pull_request:
+    paths:
+      - 'action.yml'
+      - '.github/action/**'
+      - '.github/workflows/test-action.yml'
+      - 'src/**'
+      - 'harness/**'
+      - 'examples/text/ci/**'
+      - 'examples/intoto/**'
+      - 'smoke_suite_v1.json'
+      - 'tests/run_action_locally.py'
+      - 'tests/test_action.py'
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  action:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Save a baseline record from the reference answers
+        shell: bash
+        run: >-
+          python -ISB harness/text_screen.py --tasks examples/text/ci/tasks.jsonl
+          --answers examples/text/ci/reference.jsonl --save baseline.private.json
+      - name: Must pass
+        id: good
+        uses: ./
+        with:
+          check: text
+          tasks: examples/text/ci/tasks.jsonl
+          answers: examples/text/ci/fixed.jsonl
+          baseline: baseline.private.json
+          min-passed: 2
+      - name: Must fail with flagged
+        id: regression
+        continue-on-error: true
+        uses: ./
+        with:
+          check: text
+          tasks: examples/text/ci/tasks.jsonl
+          answers: examples/text/ci/regression.jsonl
+          baseline: baseline.private.json
+          min-passed: 2
+      - name: Must fail with review_required
+        id: code
+        continue-on-error: true
+        uses: ./
+        with:
+          check: code
+          record: examples/intoto/qwen2.5-coder-3b-instruct-q2_K
+      - name: Must report review_required and not fail
+        id: report
+        uses: ./
+        with:
+          check: code
+          record: examples/intoto/qwen2.5-coder-3b-instruct-q2_K
+          fail-on-flag: false
+      - name: Must fail without a decision
+        id: invalid
+        continue-on-error: true
+        uses: ./
+        with:
+          check: text
+          tasks: examples/text/ci/tasks.jsonl
+          answers: examples/text/ci/fixed.jsonl
+      # The runner deletes the summary file of a step before the next step starts, so it cannot be read
+      # here. The action reads its own summary back and fails without a decision if the card is not in it.
+      - name: Compare the outcomes and the cards
+        shell: bash
+        env:
+          FOUND: >-
+            good=${{ steps.good.outcome }},${{ steps.good.outputs.decision }},${{ steps.good.outputs.exit-code }}
+            regression=${{ steps.regression.outcome }},${{ steps.regression.outputs.decision }},${{ steps.regression.outputs.exit-code }}
+            code=${{ steps.code.outcome }},${{ steps.code.outputs.decision }},${{ steps.code.outputs.exit-code }}
+            report=${{ steps.report.outcome }},${{ steps.report.outputs.decision }},${{ steps.report.outputs.exit-code }}
+            invalid=${{ steps.invalid.outcome }},${{ steps.invalid.outputs.decision }},${{ steps.invalid.outputs.exit-code }}
+          WANTED: >-
+            good=success,within_limits,0
+            regression=failure,flagged,1
+            code=failure,review_required,3
+            report=success,review_required,3
+            invalid=failure,inconclusive,2
+          GOOD_CARD: ${{ steps.good.outputs.card }}
+          REGRESSION_CARD: ${{ steps.regression.outputs.card }}
+          CODE_CARD: ${{ steps.code.outputs.card }}
+          INVALID_CARD: ${{ steps.invalid.outputs.card }}
+        run: |
+          echo "$FOUND"
+          test "$FOUND" = "$WANTED"
+          grep -F '**Measured: 3 of 3 tasks passed.**' "$GOOD_CARD"
+          grep -F '**Measured: 2 of 3 tasks passed.** Newly failed against the baseline: 1.' "$REGRESSION_CARD"
+          grep -F '**Result: review_required.** 0 of 15 tasks solved.' "$CODE_CARD"
+          test -z "$INVALID_CARD"
+      - name: Run the same shell step with a readable summary file
+        shell: bash
+        run: python -B -m unittest discover -s tests -p test_action.py -v

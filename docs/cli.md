@@ -13,7 +13,7 @@ your machine and one fix for each missing part. It contacts only a local Ollama 
 
 ## Sub-commands
 
-Each one runs a script from this repository without changing it. Arguments, stdout and exit
+Most of them run a script from this repository without changing it. Arguments, stdout and exit
 codes are the same. One addition is that `compare` and `text --model` also accept files on the
 Hugging Face Hub, see below. Hints from the command itself go to stderr. `quantcheck <sub-command> --help`
 shows the options. With a wrong number of arguments, `convert-chat` and `check-exports` print
@@ -36,6 +36,7 @@ their usage to stderr and exit 2 without running the script.
 | `quantcheck endpoint` | none, new in the package. It then runs `harness/text_screen.py --answers` | a running OpenAI-compatible server |
 | `quantcheck hub ls` | none, new in the package | a network connection |
 | `quantcheck fetch` | none, new in the package | a network connection |
+| `quantcheck card` | none, new in the package. It first runs `harness/intoto.py verify-run` or `harness/text_screen.py --replay` | nothing |
 | `quantcheck doctor` | none, new in the package | nothing |
 
 `quantcheck verify-run` is another spelling of `quantcheck verify`.
@@ -299,6 +300,21 @@ then `quantcheck screen`. For one run without an install, use
 
 The `code` extra brings in more than 80 packages. That is a download of roughly 130 MB, and 0.5
 to 0.75 GB on disk in our test of 2026-12-21. Only `quantcheck screen` needs it.
+
+## Publish a result
+
+`quantcheck card RESULT` prints a short Markdown text about one saved result, for a model card or a
+README. RESULT is the output folder of `quantcheck compare`, a record of `quantcheck text --save` or a
+code screen record folder. A flagged comparison or code screen gives a card that says so first. An
+unusable result gives no card and exit 2.
+
+A record of `quantcheck text` also needs `--tasks TASKS.jsonl`. It holds no limits, so its card starts with
+the measured counts. If you give the limits of the run as options, a second paragraph has the result with them
+and says that the saved record holds no limits. Without limits the card shows counts only.
+
+`quantcheck card --check CARD.md RESULT` checks such a text against the saved result. It exits 0 if
+the card is equal, 1 for a difference and 2 if an input cannot be used. [The card guide](card.md) has an
+example and says what a card does not show. [The action guide](action.md) is about GitHub workflows.
 
 ## Good to know
 

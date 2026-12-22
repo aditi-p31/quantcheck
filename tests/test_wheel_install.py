@@ -58,7 +58,7 @@ BUNDLED = [
     "rerun-2026-10/scripts/score_runs.py",
     "smoke_suite_v1.json",
 ]
-MODULES = ["__init__.py", "__main__.py", "cli.py", "doctor.py", "endpoint.py", "hub.py"]
+MODULES = ["__init__.py", "__main__.py", "card.py", "cli.py", "doctor.py", "endpoint.py", "hub.py"]
 
 
 def clean_env():
@@ -147,8 +147,8 @@ class WheelInstallTests(unittest.TestCase):
         self.assertLess(self.wheel.stat().st_size, WHEEL_LIMIT)
         with tarfile.open(self.sdist) as archive:
             packed = {n.partition("/")[2] for n in archive.getnames()}
-        self.assertFalse([n for n in packed if n.startswith(("results", "tests"))])
-        self.assertLessEqual({*BUNDLED, "docs/cli.md", "docs/pypi.md"}, packed)
+        self.assertFalse([n for n in packed if n.startswith(("results", "tests", "action.yml", ".github"))])
+        self.assertLessEqual({*BUNDLED, "docs/action.md", "docs/card.md", "docs/cli.md", "docs/pypi.md"}, packed)
 
     def test_bundled_data_and_modules_are_usable(self):
         repo = self.package / "_repo"
@@ -176,7 +176,7 @@ class WheelInstallTests(unittest.TestCase):
             self.assertEqual((data["decision"], data["n_pass"], data["n_tasks"]), ("review_required", 0, 15))
             self.assertIn("Self-test passed", run(self.command, "demo", "ci", cwd=self.empty))
             self.assertTrue(json.loads(run(self.command, "doctor", "--json", cwd=self.empty))["installed"])
-            for name in [*cli.COMMANDS, "demo", "doctor", "endpoint", "fetch", "hub"]:
+            for name in [*cli.COMMANDS, "card", "demo", "doctor", "endpoint", "fetch", "hub"]:
                 self.assertIn("usage: quantcheck", run(self.command, name, "--help", cwd=self.empty))
 
         visit()
@@ -187,6 +187,19 @@ class WheelInstallTests(unittest.TestCase):
         before = snapshot(self.package)
         visit()
         self.assertEqual(snapshot(self.package), before)
+        self.assertEqual(list(self.empty.iterdir()), [])
+
+    def test_card_of_the_bundled_code_record(self):
+        """The example block in docs/card.md, made and checked by the installed command in an empty folder."""
+        guide = (ROOT / "docs/card.md").read_text(encoding="utf-8")
+        example = guide.split("```markdown\n", 1)[1].split("```", 1)[0]
+        record = self.package / "_repo" / cli.RECORD
+        self.assertEqual(run(self.command, "card", record, cwd=self.empty), example)
+        block = self.work / "CARD.md"
+        block.write_bytes(example.encode())
+        run(self.command, "card", "--check", block, record, cwd=self.empty)
+        block.write_bytes(example.replace("| Tasks solved | 0 |", "| Tasks solved | 9 |").encode())
+        run(self.command, "card", "--check", block, record, cwd=self.empty, code=1)
         self.assertEqual(list(self.empty.iterdir()), [])
 
     def test_bundled_files_match_the_repository(self):

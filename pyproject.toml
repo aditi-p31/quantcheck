@@ -44,6 +44,8 @@ path = "src/llm_quantcheck/__init__.py"
 [tool.hatch.build.targets.sdist]
 only-include = [
     "src/llm_quantcheck",
+    "docs/action.md",
+    "docs/card.md",
     "docs/cli.md",
     "docs/pypi.md",
     "CITATION.cff",

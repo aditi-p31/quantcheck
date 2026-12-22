@@ -102,13 +102,15 @@ https://github.com/aditi-p31/quantcheck/blob/main/examples/ci/README.md
 ALIASES = {"verify-run": "verify"}
 
 GROUPS = (
-    ("No model needed", ("demo", "verify", "digests", "text", "convert-chat", "check-exports", "review", "doctor")),
+    ("No model needed", ("demo", "verify", "digests", "text", "convert-chat", "check-exports", "review", "card",
+                         "doctor")),
     ("Needs a running model server", ("endpoint",)),
     ("Files on the Hugging Face Hub", ("hub ls", "fetch")),
     ("Needs llama.cpp", ("compare", "text --model")),
     ("Needs Ollama and evalplus", ("screen",)),
 )
 SUMMARIES = {
+    "card": "print a short public text about one saved result, or check such a text",
     "demo": "run an offline demo: text (default), code or ci",
     "doctor": "show what is installed and which sub-commands are ready",
     "endpoint": "ask an OpenAI-compatible server your own tasks and check the answers",
@@ -500,6 +502,9 @@ def main(argv=None):
     if name in ("fetch", "hub"):
         from llm_quantcheck import hub
         return hub.fetch_main(args) if name == "fetch" else hub.hub_main(args)
+    if name == "card":
+        from llm_quantcheck import card
+        return card.main(args, root)
     if name == "endpoint":
         from llm_quantcheck import endpoint
         return endpoint.main(args, root, installed)

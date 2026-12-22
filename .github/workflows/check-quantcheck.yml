@@ -15,8 +15,11 @@ on:
       - 'README.md'
       - 'LICENSE*'
       - '.gitattributes'
+      - 'action.yml'
+      - '.github/action/**'
       - '.github/workflows/check-quantcheck.yml'
       - '.github/workflows/publish.yml'
+      - '.github/workflows/test-action.yml'
   push:
     branches: [main]
   workflow_dispatch:
@@ -65,6 +68,7 @@ jobs:
         run: |
           python -B -m unittest discover -s tests -p test_cli.py -v
           python -B -m unittest discover -s tests -p test_hub.py -v
+          python -B -m unittest discover -s tests -p test_card.py -v
           python -B -m unittest discover -s tests -p 'test_endpoint*.py' -v
       - name: Build, install and use the wheel in a new environment
         run: python -B -m unittest discover -s tests -p test_wheel_install.py -v

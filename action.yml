@@ -1,0 +1,85 @@
+name: QuantCheck
+description: Check saved answers or a saved code screen record, and write a short result card to the job summary
+inputs:
+  check:
+    description: "text: saved answers against a task file. code: a saved code screen record"
+    required: true
+  tasks:
+    description: "text: the task file (JSONL)"
+    default: ''
+  answers:
+    description: "text: the saved answers (JSONL)"
+    default: ''
+  baseline:
+    description: "text: a record from quantcheck text --save. A task that passed there and fails now gives flagged"
+    default: ''
+  min-passed:
+    description: "text: the smallest number of passed tasks. Needed if there is no baseline"
+    default: ''
+  expect-model:
+    description: "text: stop unless the answers name exactly this model"
+    default: ''
+  expect-answers-sha256:
+    description: "text: stop unless the answers file has this SHA-256"
+    default: ''
+  record:
+    description: "code: the record folder"
+    default: ''
+  model-sha256:
+    description: "code: stop unless the record is about the model layer with this SHA-256"
+    default: ''
+  expect-statement-sha256:
+    description: "code: stop unless statement.json in the record folder has this SHA-256"
+    default: ''
+  fail-on-flag:
+    description: "true: the step fails on flagged and on review_required. false: only an invalid check fails"
+    default: 'true'
+outputs:
+  decision:
+    description: within_limits, flagged, screen_passed, review_required, or inconclusive if there is no valid result
+    value: ${{ steps.check.outputs.decision }}
+  tasks:
+    description: number of tasks
+    value: ${{ steps.check.outputs.tasks }}
+  passed:
+    description: number of passed tasks
+    value: ${{ steps.check.outputs.passed }}
+  newly-failed:
+    description: tasks that passed in the baseline and fail now. Empty without a baseline
+    value: ${{ steps.check.outputs.newly-failed }}
+  exit-code:
+    description: exit code of the check. 0 no flag, 1 flagged, 3 review_required, 2 no valid result
+    value: ${{ steps.check.outputs.exit-code }}
+  card:
+    description: path of the card file (Markdown). Empty if there is no valid result
+    value: ${{ steps.check.outputs.card }}
+runs:
+  using: composite
+  steps:
+    - id: check
+      shell: bash
+      # Inputs reach the shell only as environment variables.
+      env:
+        QUANTCHECK_CHECK: ${{ inputs.check }}
+        QUANTCHECK_TASKS: ${{ inputs.tasks }}
+        QUANTCHECK_ANSWERS: ${{ inputs.answers }}
+        QUANTCHECK_BASELINE: ${{ inputs.baseline }}
+        QUANTCHECK_MIN_PASSED: ${{ inputs.min-passed }}
+        QUANTCHECK_EXPECT_MODEL: ${{ inputs.expect-model }}
+        QUANTCHECK_EXPECT_ANSWERS_SHA256: ${{ inputs.expect-answers-sha256 }}
+        QUANTCHECK_RECORD: ${{ inputs.record }}
+        QUANTCHECK_MODEL_SHA256: ${{ inputs.model-sha256 }}
+        QUANTCHECK_EXPECT_STATEMENT_SHA256: ${{ inputs.expect-statement-sha256 }}
+        QUANTCHECK_FAIL_ON_FLAG: ${{ inputs.fail-on-flag }}
+      run: |
+        # On Windows, the bash of Git would rewrite a model name like /models/x.gguf as a Windows path.
+        export MSYS2_ENV_CONV_EXCL=QUANTCHECK_EXPECT_MODEL
+        for python in python python3; do
+          if "$python" -ISc 'import sys; sys.exit(sys.version_info < (3, 9))' >/dev/null 2>&1; then
+            "$python" -ISB "$GITHUB_ACTION_PATH/.github/action/run.py" || exit $?
+            exit 0
+          fi
+        done
+        echo "::error title=QuantCheck::Python 3.9 or newer is needed. Add actions/setup-python before this step."
+        printf 'decision=inconclusive\nexit-code=2\n' >> "$GITHUB_OUTPUT"
+        exit 2

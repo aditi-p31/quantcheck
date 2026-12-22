@@ -35,6 +35,7 @@ The package name is `llm-quantcheck`. The PyPI package named `quantcheck` is a d
 | `quantcheck compare` | compare GGUF builds with a full-precision reference | llama.cpp |
 | `quantcheck hub ls`, `quantcheck fetch` | list or download GGUF files on the Hugging Face Hub | a network connection |
 | `quantcheck screen` | run the 15-task code screen on one Ollama tag | Ollama and EvalPlus, on macOS or Linux |
+| `quantcheck card` | print a short public text about one saved result, or check such a text | nothing |
 | `quantcheck doctor` | show what is installed and which sub-commands are ready | nothing |
 
 `compare` and `text --model` also take a file on the Hugging Face Hub, as `hf:OWNER/REPO/FILE.gguf`.
@@ -46,6 +47,7 @@ private files or credentials.
 ## More
 
 - [Command guide](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli.md)
+- [Result cards](https://github.com/aditi-p31/quantcheck/blob/main/docs/card.md)
 - [Check your own answers](https://github.com/aditi-p31/quantcheck/blob/main/examples/text/README.md)
 - [CI example](https://github.com/aditi-p31/quantcheck/blob/main/examples/ci/README.md)
 - [Full README](https://github.com/aditi-p31/quantcheck/blob/main/README.md)
