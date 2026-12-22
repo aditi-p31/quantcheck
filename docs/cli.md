@@ -38,8 +38,24 @@ their usage to stderr and exit 2 without running the script.
 | `quantcheck fetch` | none, new in the package | a network connection |
 | `quantcheck card` | none, new in the package. It first runs `harness/intoto.py verify-run` or `harness/text_screen.py --replay` | nothing |
 | `quantcheck doctor` | none, new in the package | nothing |
+| `quantcheck packs` | none, new in the package | nothing |
+| `quantcheck quick` | asks a server or one GGUF, then runs `harness/text_screen.py` | a running server, or llama-server |
+| `quantcheck sweep` | the same for many targets | running servers, or llama-server |
 
 `quantcheck verify-run` is another spelling of `quantcheck verify`.
+
+## First check of a model
+
+`quantcheck quick --model NAME` asks a model on a running server 20 bundled tasks and shows which ones fail. It looks for the
+server on this machine, or takes its address with `--base-url`. [The quick guide](quick.md) has the output and all options.
+
+`quantcheck sweep MANIFEST --out-dir FOLDER` does the same for many builds and writes one table. A baseline build,
+result files for CI and a check of the finished folder are in [the sweep guide](sweep.md).
+
+The bundled tasks are called packs. `quantcheck packs` lists them. `text`, `endpoint` and `card` take them too, as
+`--tasks builtin:NAME`. [The pack guide](packs.md) says what each pack looks for and what it does not show.
+
+These commands and packs were tried with stand-in servers only, not yet with a real model.
 
 ## Check your own answers
 

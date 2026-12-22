@@ -894,18 +894,23 @@ def check_paths(args, root, installed):
         raise EndpointError(" ".join(problems))
 
 
-def collect(args, root, installed, state):
-    """Get every answer and write the answers file. Nothing is sent before all local checks have passed."""
-    check_paths(args, root, installed)
-    url, _ = read_url(args.url)
+def connect(root, address, key_env, timeout, allow_http):
+    """Return (server, address of the chat page, is it this machine). Sends nothing."""
+    url, _ = read_url(address)
     local, server_host = doctor.load(root, "intoto").is_loopback(url), urlsplit(url).hostname
-    if url.startswith("http:") and not local and not args.allow_http:
+    if url.startswith("http:") and not local and not allow_http:
         if server_host in ("0.0.0.0", "::"):
             raise EndpointError("--url: %s only means that a server listens on every address. For a server on this machine "
                                 "use 127.0.0.1." % server_host)
         raise EndpointError("--url uses http to another machine, so others could read the key and the prompts. "
                             "Use https, or add --allow-http.")
-    server = Server(args.url, read_key(args.key_env), args.timeout, local)
+    return Server(address, read_key(key_env), timeout, local), url, local
+
+
+def collect(args, root, installed, state):
+    """Get every answer and write the answers file. Nothing is sent before all local checks have passed."""
+    check_paths(args, root, installed)
+    server, url, local = connect(root, args.url, args.key_env, args.timeout, args.allow_http)
     scripts = Scripts(root)
     if server.leaks([args.model, url, args.save_answers]):
         raise EndpointError("the key is part of another option. Give it only in the variable of --key-env.")

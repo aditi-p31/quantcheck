@@ -1,0 +1,154 @@
+{
+ "kinds": {
+  "empty_answer": "the model answers with nothing",
+  "repetition": "the model repeats a token, a word or a line and does not stop",
+  "garbled_text": "the answer is made of broken characters or of words without sense",
+  "wrong_language": "the answer is in another language than the one asked for",
+  "special_tokens": "tokens of the chat template show up in the answer",
+  "instruction_ignored": "the model does not do what the prompt asks, or adds a lot of text",
+  "system_ignored": "the system message has no effect, for example because the chat template drops it",
+  "cut_off": "the answer stops before its end or hits the token limit",
+  "arithmetic": "a sum with small numbers is wrong",
+  "copying": "a short text is not copied as it is",
+  "json_shape": "the answer is not the JSON that was asked for",
+  "list_shape": "the answer does not have the lines or items that were asked for",
+  "extra_text": "there is text around the answer, such as a greeting, a code fence or a period"
+ },
+ "packs": {
+  "smoke": {
+   "title": "does the model function at all",
+   "default_min_passed": "all",
+   "does_not_show": "how good the model is, or that it is fit for your use. Passing means only that these easy tasks gave the expected answers",
+   "tasks": {
+    "fruit-color": [
+     "empty_answer",
+     "garbled_text",
+     "repetition"
+    ],
+    "bigger-animal": [
+     "empty_answer",
+     "garbled_text"
+    ],
+    "river-notice": [
+     "garbled_text",
+     "copying",
+     "cut_off"
+    ],
+    "next-day": [
+     "repetition",
+     "empty_answer"
+    ],
+    "count-to-five": [
+     "repetition"
+    ],
+    "say-marble": [
+     "repetition",
+     "copying"
+    ],
+    "triangle-sides": [
+     "wrong_language",
+     "garbled_text"
+    ],
+    "snow-color-es": [
+     "wrong_language"
+    ],
+    "black-opposite": [
+     "wrong_language",
+     "empty_answer"
+    ],
+    "france-capital": [
+     "special_tokens"
+    ],
+    "home-planet": [
+     "special_tokens",
+     "empty_answer"
+    ],
+    "say-yes": [
+     "instruction_ignored",
+     "special_tokens"
+    ],
+    "pick-fruit": [
+     "instruction_ignored"
+    ],
+    "own-name": [
+     "system_ignored",
+     "empty_answer"
+    ],
+    "weekdays": [
+     "cut_off",
+     "repetition"
+    ],
+    "copy-count": [
+     "cut_off"
+    ],
+    "small-sum": [
+     "arithmetic"
+    ],
+    "birds-left": [
+     "arithmetic"
+    ],
+    "copy-code": [
+     "copying"
+    ],
+    "copy-list": [
+     "copying",
+     "cut_off"
+    ]
+   }
+  },
+  "format": {
+   "title": "structured output and chat template health",
+   "default_min_passed": null,
+   "does_not_show": "that the model does not function. Small models that work can fail strict format tasks, so compare with a build that you trust",
+   "tasks": {
+    "person-json": [
+     "json_shape",
+     "extra_text"
+    ],
+    "lamp-json": [
+     "json_shape",
+     "extra_text"
+    ],
+    "colors-json": [
+     "json_shape",
+     "list_shape"
+    ],
+    "box-json": [
+     "json_shape",
+     "cut_off"
+    ],
+    "null-json": [
+     "json_shape"
+    ],
+    "three-bullets": [
+     "list_shape",
+     "extra_text"
+    ],
+    "four-lines": [
+     "list_shape",
+     "cut_off"
+    ],
+    "one-label": [
+     "extra_text",
+     "special_tokens"
+    ],
+    "strict-label": [
+     "extra_text",
+     "special_tokens"
+    ],
+    "system-word": [
+     "system_ignored",
+     "extra_text"
+    ],
+    "system-json": [
+     "system_ignored",
+     "json_shape"
+    ],
+    "system-letter": [
+     "system_ignored",
+     "extra_text"
+    ]
+   }
+  }
+ }
+}

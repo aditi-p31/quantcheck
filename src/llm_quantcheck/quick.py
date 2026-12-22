@@ -1,0 +1,329 @@
+"""The first check of one model: a bundled task pack, a running server or one GGUF file, one screen of output."""
+import datetime
+import http.client
+import json
+import os
+from pathlib import Path
+import shlex
+import sys
+import threading
+import time
+
+from llm_quantcheck import __version__, card, cli, endpoint, outcome, packs
+from llm_quantcheck.cli import note
+from llm_quantcheck.outcome import Stop
+
+HOST = "127.0.0.1"
+# Default ports, read in the documentation or source of each program on 2026-12-22. docs/quick.md has the links.
+PORTS = (
+    (11434, "Ollama"),
+    (1234, "LM Studio"),
+    (9931, "llama.cpp server"),
+    (8080, "llama.cpp server before October 2026, MLX server or LocalAI"),
+    (8000, "vLLM"),
+    (1337, "Jan"),
+    (5001, "KoboldCpp"),
+    (5000, "text-generation-webui"),
+)
+WAIT = 2  # seconds for one read
+LONGEST = 3  # seconds for all ports together, because they are asked at the same time
+SIZE = 4 << 20  # bytes of one model list
+SHOWN = 20  # model names in one message
+GUIDE = "https://github.com/aditi-p31/quantcheck/blob/main/docs/quick.md"
+# These answers can come from a model server that needs a key or is still loading.
+MEANINGS = {401: "it asks for a key", 503: "it may still be loading"}
+
+
+# ---------------------------------------------------------------- servers on this machine
+
+def ask_port(port):
+    """One GET of the model list. No key, no proxy and no redirect. Returns model names, or an HTTP status."""
+    connection = http.client.HTTPConnection(HOST, port, timeout=WAIT)
+    try:
+        connection.request("GET", "/v1/models", headers={"User-Agent": "quantcheck/" + __version__,
+                                                         "Accept": "application/json"})
+        reply = connection.getresponse()
+        if reply.status != 200:
+            return reply.status
+        rows = json.loads(reply.read(SIZE).decode("utf-8")).get("data")
+        # Ollama without any model gives null here.
+        return [r["id"] for r in rows or [] if isinstance(r["id"], str) and r["id"].isprintable()]
+    finally:
+        connection.close()
+
+
+def discover():
+    """Ask the default ports of known servers on the loopback address, each once."""
+    answers = {}
+
+    def work(port):
+        try:
+            answers[port] = ask_port(port)
+        except Exception:  # whatever else listens there is not a model server
+            pass
+
+    threads = [threading.Thread(target=work, args=(port,), daemon=True) for port, _ in PORTS]
+    for thread in threads:
+        thread.start()
+    end = time.monotonic() + LONGEST
+    for thread in threads:
+        thread.join(max(0, end - time.monotonic()))
+    answers = dict(answers)  # a late answer must not change the list any more
+    found = [{"url": "http://%s:%d/v1" % (HOST, port), "name": name, "models": answers[port]}
+             for port, name in PORTS if isinstance(answers.get(port), list)]
+    other = [(port, answers[port]) for port, _ in PORTS
+             if isinstance(answers.get(port), int) and answers[port] in MEANINGS]
+    return found, other
+
+
+def show_servers(found, other):
+    for server in found:
+        note("quantcheck quick: found a server at %s, the default port of %s, models: %d"
+             % (server["url"], server["name"], len(server["models"])))
+    for port, status in other:
+        note("quantcheck quick: port %d answers with HTTP %d, %s. Not used" % (port, status, MEANINGS[status]))
+
+
+def pick_server(found):
+    if not found:
+        raise Stop("no model server found on this machine at the default ports (%s). Start one, or give its address "
+                   "with --base-url. For a model file, use --gguf." % ", ".join(str(port) for port, _ in PORTS))
+    if len(found) > 1:
+        raise Stop("%d servers found. Choose one with --base-url, for example --base-url %s" % (len(found), found[0]["url"]))
+    return found[0]
+
+
+def names(models):
+    more = len(models) - SHOWN
+    return ", ".join(ascii(m)[1:-1] for m in models[:SHOWN]) + (" and %d more" % more if more > 0 else "")
+
+
+def find_server(args, root):
+    """Return (address, model names or None). A named address gets the key, a found one never needs one."""
+    if args.base_url is None:
+        if args.key_env is not None:
+            raise Stop("--key-env needs --base-url, so that the key goes only to an address that you name.")
+        found, other = discover()
+        show_servers(found, other)
+        server = pick_server(found)
+        return server["url"], server["models"]
+    server, _, _ = endpoint.connect(root, args.base_url, args.key_env, args.timeout, args.allow_http)
+    return args.base_url, outcome.listed_models(server)
+
+
+def list_models(args, root):
+    if args.base_url is None:
+        if args.key_env is not None:
+            raise Stop("--key-env needs --base-url, so that the key goes only to an address that you name.")
+        found, other = discover()
+        show_servers(found, other)
+        if not found:
+            pick_server(found)
+    else:
+        url, models = find_server(args, root)
+        if models is None:
+            raise Stop("the server at --base-url gave no model list. Check the address, the key and that the server runs.")
+        found = [{"url": url, "models": models}]
+    for server in found:
+        for model in server["models"]:
+            print("%s\t%s" % (server["url"], ascii(model)[1:-1]))
+        if not server["models"]:
+            note("quantcheck quick: the server at %s reports no model" % server["url"])
+    return 0
+
+
+def choose_model(model, listed):
+    if model is None:
+        if not listed:
+            raise Stop("--model is missing, and the server %s."
+                       % ("gave no model list" if listed is None else "reports no model. Load or pull one first"))
+        if len(listed) == 1:
+            raise Stop("the server reports one model. To use it, add --model %s" % shlex.quote(ascii(listed[0])[1:-1]))
+        raise Stop("--model is missing. The server reports: %s." % names(listed))
+    if not outcome.is_listed(model, listed):
+        raise Stop("the server does not list the model of --model. %s. Some servers answer with another model then, so "
+                   "nothing was asked." % ("It reports: " + names(listed) if listed else "It reports no model"))
+
+
+# ---------------------------------------------------------------- the output
+
+def report_lines(suite, report, failures, minimum, default, show, max_tokens):
+    """The measured count, then the failed tasks, then the limits. With "show", each failure has its prompt and answer."""
+    lines = ["Measured: %d of %d tasks passed (%s)." % (report["passed"], report["tasks"], suite.shown()), ""]
+    if failures:
+        lines.append("Failed tasks:")
+        width = max(len(f["task"]) for f in failures)
+        for found in failures:
+            looks = "   looks for: " + ", ".join(found["looks_for"]) if found["looks_for"] else ""
+            lines.append("  %-*s   failed rules: %s%s" % (width, found["task"], ", ".join(found["codes"]), looks))
+            if show:  # as ASCII, because an answer can hold characters that change the terminal
+                lines += ["      prompt: " + ascii(found["prompt"]), "      answer: " + ascii(found["answer"])]
+        if suite.pack:
+            lines.append("The rules say what was wrong. After \"looks for\" stands what the task was written to find.")
+        if outcome.no_text(failures):
+            lines.append("Note: %d of the failed tasks %s" % (outcome.no_text(failures), outcome.no_text_hint(max_tokens)))
+        lines.append("")
+    if report.get("newly_failed") is not None:
+        lines += ["Newly failed against the baseline: %d. Recovered: %d." % (report["newly_failed"], report["recovered"]), ""]
+    if minimum is None and not report["fail_on_regression"]:
+        lines.append("Limits: none given, so there are counts and no result. Set one with --min-passed or --baseline.")
+    else:
+        lines.append("Limits: %s (%s). With these limits the result is %s." % (
+            outcome.limits_text(minimum, len(suite.tasks), "record" if report["fail_on_regression"] else None),
+            "the default of this pack, change it with --min-passed" if default else "from the options", report["status"]))
+        if default:
+            lines.append("This default is a guess. " + packs.NOT_TRIED)
+    return lines
+
+
+def next_lines(suite, folder, minimum, baseline, answered):
+    record, block = (shlex.quote(Path(folder, name).as_posix()) for name in ("record.private.json", "card.md"))
+    limit = " --min-passed %d" % minimum if minimum is not None else ""
+    limit += " --baseline %s --fail-on-regression" % shlex.quote(Path(baseline).as_posix()) if baseline else ""
+    tasks = "%s%s" % (packs.PREFIX, suite.pack) if suite.pack else "TASKS.jsonl"
+    lines = ["Files: %s holds the answers (private), %s the card." % (record, block),
+             "Check the card: quantcheck card --check %s --tasks %s%s %s" % (block, tasks, limit, record), "", "Next:",
+             "  quantcheck compare --help   a GGUF build against its full-precision file (needs llama.cpp)",
+             "  quantcheck screen --help    15 code tasks on one Ollama tag (needs Ollama and EvalPlus)",
+             "  quantcheck sweep --help     the same tasks on many builds, in one table"]
+    shown = suite.about["does_not_show"] if suite.pack else "anything beyond your own tasks"
+    lines.append("This run does not show %s." % shown)
+    if answered == "server":
+        lines.append("It is about the answers of this server now. The model file behind it was not checked.")
+    return lines
+
+
+def build_parser():
+    parser = outcome.Parser(
+        prog="quantcheck quick", allow_abbrev=False,
+        description="Ask one model a bundled task pack and show which tasks fail. The model is on a running "
+                    "OpenAI-compatible server or in one GGUF file.",
+        epilog="Without --base-url, quantcheck sends one GET of the model list to %s at the ports %s, and to no other "
+               "address. Exit codes are those of quantcheck text: 0 within the limits or no limits, 1 flagged, 2 no result, "
+               "3 llama-server failed. Guide: %s" % (HOST, ", ".join(str(port) for port, _ in PORTS), GUIDE))
+    parser.add_argument("--model", metavar="NAME", help="model name on the server")
+    parser.add_argument("--base-url", metavar="URL", help="address of the server, for example http://127.0.0.1:11434/v1")
+    parser.add_argument("--gguf", metavar="FILE", help="a GGUF file or hf:OWNER/REPO/FILE.gguf in place of a server")
+    parser.add_argument("--list", action="store_true", help="print the models that the server reports, and stop")
+    parser.add_argument("--show-answers", action="store_true",
+                        help="print the prompt and the answer of each failed task on the screen")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--pack", metavar="NAME", help="bundled task pack (default smoke). See quantcheck packs")
+    group.add_argument("--tasks", metavar="FILE", help="your own task file in place of a pack")
+    parser.add_argument("--min-passed", type=endpoint.positive(int), metavar="N",
+                        help="exit 1 below this count (default: all tasks for smoke without --baseline, else no limit)")
+    parser.add_argument("--baseline", metavar="RECORD",
+                        help="record.private.json of an earlier run. Exit 1 if a task fails that passed there")
+    parser.add_argument("--out-dir", metavar="DIR",
+                        help="folder for the record, the answers and the card (default: a new quantcheck-quick-TIME). "
+                             "Give the folder of a stopped run to continue it")
+    parser.add_argument("--key-env", metavar="NAME", help="name of the environment variable that holds the API key")
+    outcome.add_options(parser)
+    return parser
+
+
+def make_folder(args, root, installed):
+    """Return (folder, True if this run made it)."""
+    folder = args.out_dir or datetime.datetime.now(datetime.timezone.utc).strftime("quantcheck-quick-%Y%m%dT%H%M%SZ")
+    if installed and cli.inside(folder, root.parent):
+        raise Stop("refusing to write inside the installed package. Give an --out-dir outside it.")
+    made = not os.path.lexists(folder)
+    if made:
+        os.mkdir(folder, 0o700)
+    elif not os.path.isdir(folder):
+        raise Stop("--out-dir is not a folder.")
+    elif any(os.path.lexists(os.path.join(folder, name)) for name in ("record.private.json", "card.md", "answers.jsonl")):
+        raise Stop("--out-dir already holds a run. Give a new folder.")
+    return folder, made
+
+
+def check(args, root, installed):
+    suite = outcome.Suite(root, packs.resolve(args.tasks) if args.tasks else packs.path(args.pack or "smoke"))
+    outcome.check_minimum(args.min_passed, suite)
+    default = args.min_passed is None and args.baseline is None and suite.pack and suite.about["default_min_passed"] == "all"
+    minimum = len(suite.tasks) if default else args.min_passed
+    outcome.new_files({"--junit": args.junit, "--json": args.json}, root, installed)
+    if args.baseline is not None:
+        # A record that cannot be a baseline stops here and not after the run.
+        report, _ = outcome.judge(root, suite, args.baseline)
+        if (report["source"] == "imported") is bool(args.gguf):
+            raise Stop("--baseline: a record of a server and a record of a GGUF file cannot be compared.")
+        if not report["passed"]:
+            raise Stop("--baseline: no task passed in this record, so there is nothing to compare with.")
+    options = outcome.options_of(args)
+    if args.gguf:
+        problem = outcome.needs_llama(root, args.llama_bin)
+        if problem:
+            raise Stop(problem)
+        target = None
+    else:
+        url, listed = find_server(args, root)
+        if args.model is None:
+            choose_model(None, listed)
+        target = {"url": url, "model": args.model, "key_env": args.key_env}
+    row = {"label": outcome.shown(args.model or os.path.basename(args.gguf)) or card.NO_NAME, "state": "answered",
+           "reason": "", "tasks": None, "passed": None, "newly_failed": None, "result": None, "gates_failed": [],
+           "record_sha256": None, "failures": []}
+
+    def finish(code):
+        outcome.write_results(outcome.results(args, "quick", suite, minimum, "record" if args.baseline else None, [row], code))
+        return code
+
+    if target:
+        try:
+            choose_model(args.model, listed)
+        except Stop as exc:
+            row.update(state="no_answer", reason=outcome.plain(str(exc)))
+            note("quantcheck quick: no result. %s" % exc)
+            return finish(2)
+    folder, made = make_folder(args, root, installed)
+    record = Path(folder, "record.private.json")
+    try:
+        if target:
+            outcome.server_record(root, installed, suite, target, Path(folder, "answers.jsonl"), record, options, "--base-url")
+        else:
+            outcome.file_record(suite, args.gguf, record, options)
+        report, failures = outcome.judge(root, suite, record, minimum, args.baseline)
+        text = card.markdown(card.make(root, str(record), suite.path, args.baseline, minimum, args.baseline is not None))
+    except (Stop, card.Refused) as exc:
+        if made and not os.listdir(folder):
+            os.rmdir(folder)
+        elif target:
+            note("quantcheck quick: the answers so far are in %s. Add --out-dir %s%s to go on, if the line above does not "
+                 "say that this is not possible" % (folder, shlex.quote(folder), " and give new names for the result files"
+                                                    if args.junit or args.json else ""))
+        row.update(state="no_answer", reason=outcome.plain(str(exc)))
+        note(("quantcheck quick: no result. %s" % getattr(exc, "new", exc)).rstrip())
+        return finish(getattr(exc, "code", 2))
+    except KeyboardInterrupt:
+        if made and not os.listdir(folder):
+            os.rmdir(folder)
+        raise
+    outcome.write(Path(folder, "card.md"), text.encode("ascii"))
+    row.update(tasks=report["tasks"], passed=report["passed"], newly_failed=report.get("newly_failed"),
+               result=report["status"], gates_failed=report["gates_failed"], record_sha256=card.sha256(record.read_bytes()),
+               failures=outcome.with_answers(suite, record, failures) if args.include_answers else failures)
+    full = outcome.with_answers(suite, record, failures) if args.show_answers else failures
+    lines = report_lines(suite, report, full, minimum, default, args.show_answers, args.max_tokens)
+    print("\n".join([*lines, "", text, *next_lines(suite, folder, minimum, args.baseline, "server" if target else "file")]))
+    sys.stdout.flush()
+    return finish(int(bool(report["gates_failed"])))
+
+
+def main(argv, root, installed):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if root is None:
+        return cli.fail("the bundled scripts are missing. Reinstall the package.")
+    if args.gguf and (args.model or args.base_url or args.key_env or args.list):
+        parser.error("--gguf takes a file, so --model, --base-url, --key-env and --list do not fit")
+    try:
+        return list_models(args, root) if args.list else check(args, root, installed)
+    except (Stop, packs.PackError, endpoint.EndpointError, card.Refused) as exc:
+        note("quantcheck quick: %s" % outcome.in_our_words(str(exc), "--base-url"))
+    except OSError as exc:
+        note("quantcheck quick: cannot read or write a file (%s)." % (exc.strerror or type(exc).__name__))
+    except KeyboardInterrupt:
+        note("quantcheck quick: stopped.")
+        return 130
+    return 2

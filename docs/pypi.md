@@ -29,6 +29,9 @@ The package name is `llm-quantcheck`. The PyPI package named `quantcheck` is a d
 | `quantcheck text --answers` | check saved answers against your own tasks | nothing |
 | `quantcheck text --model` | run your own tasks on one local GGUF | llama.cpp |
 | `quantcheck endpoint` | ask a running server your own tasks and check the answers | an OpenAI-compatible server |
+| `quantcheck quick` | first check of one model with bundled tasks | an OpenAI-compatible server or llama.cpp |
+| `quantcheck sweep` | the same tasks on many builds, in one table | OpenAI-compatible servers or llama.cpp |
+| `quantcheck packs` | list the bundled task files | nothing |
 | `quantcheck convert-chat` | turn saved chat requests and replies into an answers file | nothing |
 | `quantcheck check-exports` | CI job: compare a candidate export with a reference | QC_ settings, see `--help` |
 | `quantcheck review` | CI job: turn one check into a pass or hold decision with a receipt | QC_ settings, see `--help` |
@@ -47,6 +50,9 @@ private files or credentials.
 ## More
 
 - [Command guide](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli.md)
+- [First check of one model](https://github.com/aditi-p31/quantcheck/blob/main/docs/quick.md)
+- [Many builds in one table](https://github.com/aditi-p31/quantcheck/blob/main/docs/sweep.md)
+- [Bundled tasks](https://github.com/aditi-p31/quantcheck/blob/main/docs/packs.md)
 - [Result cards](https://github.com/aditi-p31/quantcheck/blob/main/docs/card.md)
 - [Check your own answers](https://github.com/aditi-p31/quantcheck/blob/main/examples/text/README.md)
 - [CI example](https://github.com/aditi-p31/quantcheck/blob/main/examples/ci/README.md)

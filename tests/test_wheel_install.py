@@ -58,7 +58,9 @@ BUNDLED = [
     "rerun-2026-10/scripts/score_runs.py",
     "smoke_suite_v1.json",
 ]
-MODULES = ["__init__.py", "__main__.py", "card.py", "cli.py", "doctor.py", "endpoint.py", "hub.py"]
+MODULES = ["__init__.py", "__main__.py", "card.py", "cli.py", "doctor.py", "endpoint.py", "hub.py", "outcome.py",
+           "packs.py", "quick.py", "sweep.py"]
+PACK_FILES = ["format.jsonl", "packs.json", "smoke.jsonl"]
 
 
 def clean_env():
@@ -144,11 +146,15 @@ class WheelInstallTests(unittest.TestCase):
         self.assertEqual(sorted(n[len(prefix):] for n in names if n.startswith(prefix)), BUNDLED)
         self.assertEqual(sorted(n.split("/")[1] for n in names if n.startswith("llm_quantcheck/") and n.count("/") == 1),
                          MODULES)
+        prefix = "llm_quantcheck/task_packs/"
+        self.assertEqual(sorted(n[len(prefix):] for n in names if n.startswith(prefix)), PACK_FILES)
         self.assertLess(self.wheel.stat().st_size, WHEEL_LIMIT)
         with tarfile.open(self.sdist) as archive:
             packed = {n.partition("/")[2] for n in archive.getnames()}
         self.assertFalse([n for n in packed if n.startswith(("results", "tests", "action.yml", ".github"))])
-        self.assertLessEqual({*BUNDLED, "docs/action.md", "docs/card.md", "docs/cli.md", "docs/pypi.md"}, packed)
+        self.assertLessEqual({*BUNDLED, "docs/action.md", "docs/card.md", "docs/cli.md", "docs/packs.md", "docs/pypi.md",
+                              "docs/quick.md", "docs/sweep.md", *("src/llm_quantcheck/task_packs/" + n for n in PACK_FILES)},
+                             packed)
 
     def test_bundled_data_and_modules_are_usable(self):
         repo = self.package / "_repo"
@@ -176,7 +182,7 @@ class WheelInstallTests(unittest.TestCase):
             self.assertEqual((data["decision"], data["n_pass"], data["n_tasks"]), ("review_required", 0, 15))
             self.assertIn("Self-test passed", run(self.command, "demo", "ci", cwd=self.empty))
             self.assertTrue(json.loads(run(self.command, "doctor", "--json", cwd=self.empty))["installed"])
-            for name in [*cli.COMMANDS, "card", "demo", "doctor", "endpoint", "fetch", "hub"]:
+            for name in [*cli.COMMANDS, "card", "demo", "doctor", "endpoint", "fetch", "hub", "packs", "quick", "sweep"]:
                 self.assertIn("usage: quantcheck", run(self.command, name, "--help", cwd=self.empty))
 
         visit()
@@ -187,6 +193,20 @@ class WheelInstallTests(unittest.TestCase):
         before = snapshot(self.package)
         visit()
         self.assertEqual(snapshot(self.package), before)
+        self.assertEqual(list(self.empty.iterdir()), [])
+
+    def test_packs_from_an_empty_folder(self):
+        listing = run(self.command, "packs", cwd=self.empty)
+        for name in ("smoke", "format"):
+            path = Path(run(self.command, "packs", "show", name, cwd=self.empty).strip())
+            self.assertEqual(path, self.package / "task_packs" / (name + ".jsonl"))
+            self.assertEqual(path.read_bytes(), (ROOT / "src/llm_quantcheck/task_packs" / path.name).read_bytes())
+            self.assertIn(hashlib.sha256(path.read_bytes()).hexdigest(), listing)
+        inside = self.package / "new"
+        for args in (["quick", "--base-url", "http://127.0.0.1:9/v1", "--model", "m"],
+                     ["sweep", "--target", "http://127.0.0.1:9/v1 m"]):
+            run(self.command, *args, "--out-dir", inside, cwd=self.empty, code=2)
+        self.assertFalse(inside.exists())
         self.assertEqual(list(self.empty.iterdir()), [])
 
     def test_card_of_the_bundled_code_record(self):

@@ -103,8 +103,8 @@ ALIASES = {"verify-run": "verify"}
 
 GROUPS = (
     ("No model needed", ("demo", "verify", "digests", "text", "convert-chat", "check-exports", "review", "card",
-                         "doctor")),
-    ("Needs a running model server", ("endpoint",)),
+                         "doctor", "packs")),
+    ("Needs a running model server", ("endpoint", "quick", "sweep")),
     ("Files on the Hugging Face Hub", ("hub ls", "fetch")),
     ("Needs llama.cpp", ("compare", "text --model")),
     ("Needs Ollama and evalplus", ("screen",)),
@@ -116,6 +116,9 @@ SUMMARIES = {
     "endpoint": "ask an OpenAI-compatible server your own tasks and check the answers",
     "fetch": "download GGUF files, verify them and print where they are",
     "hub ls": "list the GGUF files of a repository with their sizes",
+    "packs": "list the bundled task files, or print the path of one",
+    "quick": "first check of one model with a bundled task pack",
+    "sweep": "the same tasks on many builds, one after another, in one table",
     "text --model": "run your own tasks on one GGUF, a local file or an hf: input",
 }
 
@@ -496,6 +499,20 @@ def main(argv=None):
     kind = None
     root, installed = find_root()
 
+    if name in ("text", "endpoint", "card", "packs"):
+        from llm_quantcheck import packs
+        if name == "packs":
+            return packs.main(args)
+        try:
+            args = packs.resolve_args(args)
+        except packs.PackError as exc:
+            return fail(str(exc))
+    if name == "quick":
+        from llm_quantcheck import quick
+        return quick.main(args, root, installed)
+    if name == "sweep":
+        from llm_quantcheck import sweep
+        return sweep.main(args, root, installed)
     if name == "doctor":
         from llm_quantcheck import doctor
         return doctor.main(args, root, installed)

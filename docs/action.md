@@ -171,9 +171,40 @@ again. The limits on the card are the inputs of the action. The record does not 
   [two service exports](../examples/text/ci/README.md).
 - **`quantcheck compare`.** It needs the model files and llama.cpp. A saved comparison report is not offered
   either, because QuantCheck has no command of its own that checks one.
-- **`quantcheck screen`, `quantcheck endpoint` and `quantcheck text --model`.** They need a model or a
-  server. The code screen also runs programs written by a model.
+- **`quantcheck screen`, `quantcheck endpoint`, `quantcheck quick`, `quantcheck sweep` and `quantcheck text --model`.** They
+  need a model or a server. The code screen also runs programs written by a model. The next section shows how to call
+  `sweep` yourself.
 
 A person who can change the workflow, the task file or the baseline can also change the outcome. Protect
 these files with a review rule if the check decides about a release. Matching digests and model names do not
 prove which model gave the answers.
+
+## Quick or sweep in a workflow of your own
+
+This is not a part of the action. **It has not been run on GitHub.** It is a sketch for a workflow that starts its own
+model server. The step `Start the model server` is yours: `sweep` starts no server for such targets.
+
+```yaml
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: aditi-p31/quantcheck
+          ref: FULL_COMMIT_SHA
+          path: quantcheck
+          persist-credentials: false
+      - run: python -m pip install ./quantcheck
+      - name: Start the model server
+        run: ./start-my-server.sh
+      - name: Compare the new build with the current one
+        run: |
+          quantcheck sweep --baseline current \
+            --target "current=http://127.0.0.1:8080/v1 MODEL-NOW" \
+            --target "new=http://127.0.0.1:8080/v1 MODEL-NEW" \
+            --out-dir "$RUNNER_TEMP/sweep" --junit sweep.xml --json sweep.json
+```
+
+The step fails with exit 1 if the new build fails a task that the current one passed, and with exit 4 if a build gave no
+answers. `quantcheck quick` works in the same way for one model. With `--baseline RECORD` it compares with a saved record.
+
+`sweep.xml` and `sweep.json` have no prompts and no answers. The folder of the sweep has all of them, so think before you
+upload it. The log has the table: labels, model names, counts and digests. For a server with a key, put the key in a
+secret, set it as an environment variable of the step, and write `key-env=NAME` at the end of the target.
