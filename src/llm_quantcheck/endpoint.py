@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import tempfile
 import threading
 import time
 import types
@@ -519,6 +520,7 @@ class Run:
         self.stream, self.done, self.late = None, False, {}
         self.first, self.seen = {}, {}  # facts at the start of this run, and facts that only a continued run got to see
         self.unconfirmed = False  # True while a fact that an earlier run read is missing
+        self.added = False  # True once this run has saved an answer of its own
 
     def identity(self, row):
         return row["model"], row.get("system_fingerprint")
@@ -642,6 +644,22 @@ class Run:
                 found.append({"task": number, "id": task["id"], "reported": reported})
         return found
 
+    def token_counts(self):
+        """The answers with more tokens than were asked for, and the numbers of the tasks without a count.
+
+        Only what the server reported. It can count hidden reasoning, so this never changes the result.
+        """
+        over, unknown = [], []
+        for number, task in enumerate(self.tasks, 1):
+            row = self.rows[task["id"]]
+            usage = row["collected"].get("no_finish_reason", row).get("usage")
+            count = usage.get("completion_tokens") if isinstance(usage, dict) else None
+            if type(count) is not int:
+                unknown.append(number)
+            elif count > self.settings["max_tokens"]:
+                over.append({"task": number, "id": task["id"], "completion_tokens": count})
+        return over, unknown
+
     def data(self):
         return b"".join(self.scripts.screen.canonical(self.rows[t["id"]]) + b"\n" for t in self.tasks)
 
@@ -724,7 +742,7 @@ class Run:
         strict = last or len(self.rows) == len(self.tasks)  # without a new answer, a missing fact does not come back
         facts, problem = self.compare(read, strict)
         if problem and last:
-            self.write([{"server_changed": True}])  # going back to the first server must not make these answers good
+            self.close_off({"server_changed": True})  # going back to the first server must not make these answers good
             raise EndpointError(problem + " The answers can be mixed. Start again with a new name for --save-answers.",
                                 again=False)
         if problem:
@@ -748,16 +766,28 @@ class Run:
         if self.identity(first) != self.identity(row):
             what = "model name" if first["model"] != row["model"] else "system fingerprint"
             old, new = (r["model"] if what == "model name" else r.get("system_fingerprint") for r in (first, row))
-            raise EndpointError("the %s in the replies changed from %s to %s at %s. That answer was not saved. Start "
-                                "again with a new name for --save-answers." % (what, ascii(old), ascii(new), place),
-                                again=False)
+            if self.added:  # the server changed while it answered. Another try would hide that
+                self.close_off({"server_changed": True})
+            raise EndpointError("the %s in the replies changed from %s to %s at %s. That answer was not saved. %s "
+                                "again with a new name for --save-answers." % (
+                                    what, ascii(old), ascii(new), place, "Start" if self.added else
+                                    "Go back to the server as it was, or start"), again=False)
         self.confirm(read, place)
         self.append(row)
-        self.rows[row["id"]] = row
+        self.rows[row["id"]], self.added = row, True
 
     def append(self, line):
         """Write one line to the .partial file. The first one gets the header before it."""
         self.write(([] if self.rows else [dict(self.head, schema=SCHEMA, requested=self.settings)]) + [line])
+
+    def close_off(self, line):
+        """Note in the .partial file why it cannot be continued. If the disk is full, leave no answers to continue with."""
+        try:
+            self.append(line)
+        except OSError as exc:
+            self.done = True  # close() then removes the file
+            note("quantcheck endpoint: the reason below could not be noted in the .partial file (%s), so that file is "
+                 "removed with its answers" % (exc.strerror or type(exc).__name__))
 
     def finish(self):
         """Write the record and then the answers. The answers get their final name only here."""
@@ -780,6 +810,12 @@ class Run:
         if unexplained:
             record["answers_without_finish_reason"] = {"count": len(unexplained), "scored_as": SCORED_AS,
                                                        "tasks": unexplained}
+        over, unknown = self.token_counts()
+        if over:
+            record["answers_over_the_token_limit"] = {"count": len(over), "asked_for": self.settings["max_tokens"],
+                                                      "tasks": over}
+        if unknown:
+            record["answers_without_a_token_count"] = len(unknown)
         self.check_names()
         self.check_record()
         if os.path.exists(self.record):  # about these same answers, see check_record
@@ -894,6 +930,37 @@ def check_paths(args, root, installed):
         raise EndpointError(" ".join(problems))
 
 
+@contextlib.contextmanager
+def private_copies(args, inputs):
+    """The options with a private copy in place of each input. The screen opens its files by name, more than once.
+
+    The files of the user can change while the server answers. The copies hold what this run has read.
+    """
+    with tempfile.TemporaryDirectory(prefix="quantcheck-") as folder:
+        own = argparse.Namespace(**vars(args))
+        for name, data in inputs.items():
+            setattr(own, name, os.path.join(folder, name))
+            Path(folder, name).write_bytes(data)
+        yield own
+
+
+def tell_changes(args, state):
+    """One line for each input whose file is no longer what this run has read."""
+    for name, data in state["inputs"].items():
+        path = getattr(args, name)
+        if name in state["once"]:
+            continue
+        with contextlib.suppress(OSError):
+            if os.path.isfile(path) and Path(path).read_bytes() == data:  # reading a pipe could wait for ever
+                continue
+        note("quantcheck endpoint: the --%s file changed during the run or is gone. This run used only what it had read "
+             "before" % name.replace("_", "-"))
+
+
+def numbered(tasks):
+    return ", ".join(map(str, tasks[:10])) + (" and %d more" % (len(tasks) - 10) if len(tasks) > 10 else "")
+
+
 def collect(args, root, installed, state):
     """Get every answer and write the answers file. Nothing is sent before all local checks have passed."""
     check_paths(args, root, installed)
@@ -909,17 +976,24 @@ def collect(args, root, installed, state):
     scripts = Scripts(root)
     if server.leaks([args.model, url, args.save_answers]):
         raise EndpointError("the key is part of another option. Give it only in the variable of --key-env.")
-    try:
-        with open(args.tasks, "rb") as stream:
-            tasks_hash = scripts.screen.sha(stream.read())
-        tasks = scripts.screen.text_checks.load_tasks(args.tasks)
-    except ValueError as exc:
-        raise EndpointError("--tasks: %s." % exc) from None
-    try:
-        scripts.screen.label_hash(args.model)
-    except ValueError:
-        raise EndpointError("--model is not a usable name.") from None
-    reason = scripts.refuses(screen_args(args), tasks, tasks_hash, args.baseline)
+    inputs = state["inputs"]
+    for name in ("tasks", "baseline"):  # read once. Everything below goes by these bytes
+        path = getattr(args, name)
+        if path is not None:
+            if not os.path.isfile(path) or os.path.realpath(path).startswith("/dev/fd/"):
+                state["once"].add(name)  # a pipe, or /dev/stdin on macOS. A second reading would give something else
+            inputs[name] = Path(path).read_bytes()
+    tasks_hash = scripts.screen.sha(inputs["tasks"])
+    with private_copies(args, inputs) as own:
+        try:
+            tasks = scripts.screen.text_checks.load_tasks(own.tasks)
+        except ValueError as exc:
+            raise EndpointError("--tasks: %s." % exc) from None
+        try:
+            scripts.screen.label_hash(args.model)
+        except ValueError:
+            raise EndpointError("--model is not a usable name.") from None
+        reason = scripts.refuses(screen_args(own), tasks, tasks_hash, own.baseline)
     if reason:
         raise EndpointError("the text screen would refuse these options (%s)." % reason)
     settings = {"tasks_sha256": tasks_hash, "url": url, "model": args.model, "temperature": 0,
@@ -964,15 +1038,17 @@ def collect(args, root, installed, state):
         try:
             row = read_reply(server, scripts, task, payload, place)
         except EndedWithoutText:
-            run.append({"ended_without_text": number})
+            run.close_off({"ended_without_text": number})
             raise
-        check_name(row)
+        if not run.rows:  # every later name must be the same as the first one, see add()
+            check_name(row)
         run.add(row, place, read)
         if time.monotonic() - spoke >= PROGRESS and len(run.rows) < len(tasks):
             spoke = time.monotonic()
             note("quantcheck endpoint: %d of %d answers" % (len(run.rows), len(tasks)))
     run.same_server(read, last=True)
     run.finish()
+    inputs["save_answers"] = run.data()  # scored as collected, also if another program changes the file now
     reported = run.rows[tasks[0]["id"]]["model"]
     shown = {"model": reported, **{k: v for k, v in run.head["server"].items() if k != "model"}}
     if reported != args.model:
@@ -984,15 +1060,22 @@ def collect(args, root, installed, state):
                          (run.late.keys() & before, "first reported when the run was continued, after a part of the answers")):
         if names:
             note("quantcheck endpoint: %s: %s" % (words, ", ".join(sorted(names)).replace("_", " ")))
-    unexplained = [str(found["task"]) for found in run.unexplained()]
+    unexplained = [found["task"] for found in run.unexplained()]
     if unexplained:
-        more = ", ".join(unexplained[:10]) + (" and %d more" % (len(unexplained) - 10) if len(unexplained) > 10 else "")
         note("quantcheck endpoint: %d of %d answers ended without a finish reason: task %s. They count as failed (truncated). "
              "The model may have repeated itself, or the server ended them for another reason. The values it reported are "
-             "in the .run.json file" % (len(unexplained), len(tasks), more))
+             "in the .run.json file" % (len(unexplained), len(tasks), numbered(unexplained)))
         if args.save is not None:
             note("quantcheck endpoint: the --save record does not mark these answers. Used as a --baseline, it cannot show a "
                  "new failure of these tasks")
+    over, unknown = run.token_counts()
+    if over:
+        note("quantcheck endpoint: the server reported more completion tokens than the %d asked for in %d of %d answers: "
+             "task %s. The result does not change, because some servers count hidden reasoning. The numbers are in the "
+             ".run.json file" % (args.max_tokens, len(over), len(tasks), numbered([found["task"] for found in over])))
+    if unknown:
+        note("quantcheck endpoint: the server reported no number of completion tokens in %d of %d answers: task %s. Nothing "
+             "shows whether it kept the limit of %d" % (len(unknown), len(tasks), numbered(unknown), args.max_tokens))
     note("quantcheck endpoint: answers saved: %d. The model file behind the endpoint was not checked" % len(tasks))
 
 
@@ -1041,7 +1124,7 @@ def main(argv, root, installed):
     args = build_parser().parse_args(argv)
     if root is None:
         return cli.fail("the bundled scripts are missing. Reinstall the package.")
-    state = {}
+    state = {"inputs": {}, "once": set()}  # what this run has read, and which of it can be read only once
 
     def saved():
         run = state.get("run")
@@ -1052,22 +1135,31 @@ def main(argv, root, installed):
     try:
         collect(args, root, installed, state)
     except EndpointError as exc:
+        tell_changes(args, state)  # first, because the last line says why the run stopped
         again = " Run the same command again to continue." if exc.again and saved() else ""
         note("quantcheck endpoint: %s%s" % (exc, "" if exc.again is False else saved() + again))
         return 2
     except OSError as exc:
+        tell_changes(args, state)
         note("quantcheck endpoint: cannot read or write a file (%s).%s" % (exc.strerror or type(exc).__name__, saved()))
         return 2
     except KeyboardInterrupt:
+        tell_changes(args, state)
         note("", "quantcheck endpoint: stopped.%s Run the same command again to continue." % saved())
         return 130
     finally:
         if "run" in state:
             state["run"].close()
     try:
-        code = cli.run_script(root / "harness/text_screen.py", screen_args(args), "quantcheck text")
+        with private_copies(args, state["inputs"]) as own:
+            code = cli.run_script(root / "harness/text_screen.py", screen_args(own), "quantcheck text")
     except SystemExit as stop:
         code = stop.code
+    except OSError as exc:
+        note("quantcheck endpoint: the answers are saved but not scored (%s). Score them with quantcheck text --tasks TASKS "
+             "--answers ANSWERS." % (exc.strerror or type(exc).__name__))
+        return 2
+    tell_changes(args, state)
     if code == 2:
         note("quantcheck endpoint: the text screen refused the saved answers or its options. The reason is on stdout. The "
              "answers are kept. Score them with quantcheck text --tasks TASKS --answers ANSWERS.")

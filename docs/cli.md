@@ -97,6 +97,10 @@ differs.
   record, in the answers and on stderr. If that name is a path, the whole path is there. All these facts are
   reported by the server and not verified. An Ollama reply repeats the model name of the
   request, so there the digest says more than the name.
+- **Your files are read once.** The tasks and the baseline are read before the first request. The checks, the hash in
+  the record, the prompts and the score all use what was read then, and the score is about the answers as they were
+  collected. If one of these files changes during the run, the result stays the same and a line on stderr names the file.
+  If you continue a stopped run, the baseline is read again and used as it is then.
 - **Facts that came later.** `server` in the record holds what the server reported before the first answer.
   `server_only_at_the_end` holds the facts from the reading after the last answer that were missing before the first one.
   The name of that key is not exact for a continued run. Such a run reads the pages again before it goes on, and also after
@@ -108,6 +112,10 @@ differs.
   refuses a seed. A server can ignore any of these without saying so. The context length, the chat
   template, prompt caching and other sampling settings stay as the server has them. Some servers shorten a
   prompt that is too long. For a comparison, use the same settings and the same server setup in both runs.
+- **Token counts.** If the server reports more completion tokens than the limit, a line on stderr gives the number of
+  such answers, and `answers_over_the_token_limit` in the record holds the counts. The result does not change, because
+  some servers count hidden reasoning tokens. If a reply has no such count, another line says so and
+  `answers_without_a_token_count` holds the number. Both were only tried with a stand-in server.
 - **Which answers count.** A finished text answer with finish reason `stop`, `length` or `max_tokens`
   is scored. A text that hit the token limit is scored as a failure, and so is an empty text. A
   refusal, a tool call, a missing text, another finish reason, a cut reply or a streamed reply stops
@@ -156,7 +164,10 @@ differs.
 - **Stopped runs.** Saved answers wait in `ANSWERS.partial`. Run the same command again to continue, unless stderr
   says that this is not possible. Answers that are already saved are not asked for again. The run is refused if the
   tasks, the address, the model name or a setting differs. It stops if the model name or system fingerprint in the
-  replies changes. It also stops if the server's own pages, read before and after the answers, name another model
+  replies changes. If that happens after the run has saved an answer of its own, it cannot be continued, because another
+  try would hide the change. If the first new reply of a continued run has another name, that reply is not saved, and the
+  same command works again once the first server is back. The run also stops if the server's own pages, read before and
+  after the answers, name another model
   file, digest or version, or no longer give a fact that they gave before the first answer. A change that is undone
   between two readings is not seen. A run that is stopped early has no reading after its last answers, so if another
   model was served then and the first one is back for the next run, that is not seen either. A fact that only a
@@ -167,7 +178,10 @@ differs.
   after the next answer. The fact must then be back with the same value, or the run stops and that answer is not
   saved. The run can be continued once the server is as it was. If no task is left to ask, the fact must be there at
   once. If a change or a missing fact is found after the last answer, the answers can be mixed, and the `.partial`
-  file cannot be continued. A second run with the same `ANSWERS` name is refused while the first one works. `ANSWERS`
+  file cannot be continued. It keeps a note of such a stop, and also of a name that changed during the run and of an
+  answer that ended without a text. If that note cannot be written, for example on a full disk, the file is removed with
+  its answers, a line on stderr says so, and the same command starts anew.
+  A second run with the same `ANSWERS` name is refused while the first one works. `ANSWERS`
   itself appears only when every task has an answer.
 - **Address.** `/v1/chat/completions` is added to the address, or `/chat/completions` if it ends in
   `/v1` or another version. An address that ends in `/chat/completions` is used as it is.
@@ -179,7 +193,9 @@ differs.
 - **Privacy.** The prompts are sent only with requests to the address in `--url`. If it is not on this machine,
   a line on stderr says so. A server on this machine can still pass prompts on, and that cannot be seen from
   outside in every case. Plain http to another machine is refused unless you add `--allow-http`. The answers file is
-  private, like the tasks.
+  private, like the tasks. While the command checks its options, a copy of the tasks and the baseline is in a new folder
+  of the temporary directory that only you can open. While it scores, the answers are there too. The folder is then
+  removed, but it stays if the command is killed at that moment.
 - **Proxy.** For an address on another machine, a proxy from your environment or system settings is used, and a line on
   stderr names it. With `--allow-http` and an http address, that proxy can read the prompts and the key. For
   an address on this machine no proxy is used.
@@ -242,13 +258,18 @@ are used again.
 `LABEL=hf:...` works in `compare` too. `quantcheck fetch hf:...` only downloads. It prints the local
 path, size, SHA-256 and commit.
 
-- **What is checked.** The revision is resolved to a commit id first. A download is kept only if its
+- **What is checked.** The revision is resolved to a commit id first. If you give a full commit id, the Hub must
+  return the same one, or the command stops with exit 2 before it reads the list of files. Any other
+  revision, also a shortened commit id, is a name, and the line on stderr shows the commit that it
+  became. A download is kept only if its
   size and SHA-256 match the values that the Hub lists for that commit. The cached copy is hashed
   again on every use. There is no option to skip this. If the Hub lists no SHA-256, the file is
   refused. The SHA-256 shows that you have the file from the Hub. It says nothing about its quality.
 - **What it is checked against.** With a branch or tag, or without `@REVISION`, the cached copy is
   compared with the values from the Hub. With a full commit id that was fetched before, it is
-  compared with the JSON file saved at the first download, and the Hub is not asked. The line on
+  compared with the JSON file saved at the first download, and the Hub is not asked. If a field of that
+  file is missing or damaged, the Hub is asked as for a new file. The model is downloaded again only
+  if its bytes do not match the values from the Hub. The line on
   stderr ends with `checked_against=hub` or `checked_against=saved_record`.
 - **What is recorded.** A line on stderr names the repository, file, requested revision, commit,
   size, SHA-256 and time. The same facts are in a small JSON file next to the cached file.
@@ -266,7 +287,8 @@ path, size, SHA-256 and commit.
   JSON file next to it.
 - **Stopped downloads.** Run the same command again. It continues where it stopped.
 - **Size.** A model over 10 GB is refused. Run `quantcheck fetch --max-size 20G hf:...` once, then
-  use the same input in `compare` or `text`. 1 GB must stay free on the disk.
+  use the same input in `compare` or `text`. 1 GB must stay free on the disk. If two inputs end at the
+  same file, such as a branch and a commit, its space is counted once and it is downloaded once.
 - **Private and gated models.** Ask for access on the model page, then set `HF_TOKEN` to a token that
   can read it. Public files need no token. The token is sent only to huggingface.co, over https,
   and not to the storage host that sends the file. It is never printed or stored. A token saved by
