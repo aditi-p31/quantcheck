@@ -4,12 +4,13 @@ import http.client
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import sys
 import threading
 import time
 
-from llm_quantcheck import __version__, card, cli, endpoint, outcome, packs, signs
+from llm_quantcheck import __version__, card, cli, endpoint, outcome, packs, reasons, signs
 from llm_quantcheck.cli import note
 from llm_quantcheck.outcome import Stop
 
@@ -28,8 +29,13 @@ PORTS = (
 WAIT = 2  # seconds for one read
 LONGEST = 3  # seconds for all ports together, because they are asked at the same time
 SIZE = 4 << 20  # bytes of one model list
-SHOWN = 20  # model names in one message
 GUIDE = "https://github.com/aditi-p31/quantcheck/blob/main/docs/quick.md"
+RUN_FILE, RUN_SCHEMA = "run.json", "quantcheck.quick.run.v1"  # of a run on a GGUF file. A server run has answers.jsonl.run.json
+RUN_NOTICE = ("Written by quantcheck quick. It is not a part of the record. The model file is named without its folders. The "
+              "record has its SHA-256.")
+WRITTEN, WRITTEN_SCHEMA = "result_files.json", "quantcheck.quick.result_files.v1"  # only in the folder of a stopped run
+# What keys look like: a known beginning, or a long run of letters and digits.
+SECRET = re.compile(r"(?i)(?<![a-z0-9])(sk|hf|gh[a-z]|xox[a-z]|bearer|github_pat)[-_ ]|AIza|AKIA|eyJ|[a-z0-9]{20}")
 # These answers can come from a model server that needs a key or is still loading.
 MEANINGS = {401: "it asks for a key", 503: "it may still be loading"}
 
@@ -93,11 +99,6 @@ def pick_server(found):
     return found[0]
 
 
-def names(models):
-    more = len(models) - SHOWN
-    return ", ".join(ascii(m)[1:-1] for m in models[:SHOWN]) + (" and %d more" % more if more > 0 else "")
-
-
 def find_server(args, root):
     """Return (address, model names or None). A named address gets the key, a found one never needs one."""
     if args.base_url is None:
@@ -141,10 +142,12 @@ def choose_model(model, listed):
                        % ("gave no model list" if listed is None else "reports no model. Load or pull one first"))
         if len(listed) == 1:
             raise Stop("the server reports one model. To use it, add --model %s" % shlex.quote(ascii(listed[0])[1:-1]))
-        raise Stop("--model is missing. The server reports: %s." % names(listed))
+        raise Stop("--model is missing. The server reports: %s." % outcome.names(listed))
     if not outcome.is_listed(model, listed):
-        raise Stop("the server does not list the model of --model. %s. Some servers answer with another model then, so "
-                   "nothing was asked." % ("It reports: " + names(listed) if listed else "It reports no model"))
+        saved, new = ("the server does not list the model of --model. %s. Some servers answer with another model then, so nothing "
+                      "was asked." % ("It reports: " + outcome.names(listed, private) if listed else "It reports no model")
+                      for private in (True, False))
+        raise Stop(saved, new=new)
 
 
 # ---------------------------------------------------------------- the output
@@ -178,6 +181,9 @@ def report_lines(suite, report, failures, minimum, default, args, shown_signs, u
         if silent:
             lines.append("Note: %d of the failed tasks %s" % (silent, outcome.no_text_hint(max_tokens)))
         lines.append("")
+        if not show:
+            lines += ["To see the prompts and the answers, add --show-answers and a new --out-dir. "
+                      + reasons.rule_words({code for found in failures for code in found["codes"]}), ""]
     lines += ["What the answers show, read by quick and not by the grader:", *shown_signs, ""]
     if report.get("newly_failed") is not None:
         lines += ["Newly failed against the baseline: %d. Recovered: %d." % (report["newly_failed"], report["recovered"]), ""]
@@ -186,8 +192,11 @@ def report_lines(suite, report, failures, minimum, default, args, shown_signs, u
                      if args.min_system_passed is None else "Limits of the text screen: none given.")
     else:
         lines.append("Limits: %s (%s). With these limits the result is %s." % (
-            outcome.limits_text(minimum, len(suite.tasks), outcome.STORED if report["fail_on_regression"] else None),
+            outcome.limits_text(minimum, len(suite.tasks), outcome.STORED if report["fail_on_regression"] else None,
+                                args.max_newly_failed),
             "the default of this pack, change it with --min-passed" if default else "from the options", report["status"]))
+    if args.max_newly_failed:
+        lines.append("--max-newly-failed %d is %s. The record and the card do not say this." % (args.max_newly_failed, outcome.OURS))
     if args.min_system_passed is not None:
         lines.append("Limit of quick: %s. %d of %d passed. With all limits of this run the result is %s. The record and the "
                      "card do not say this." % (outcome.system_text(args.min_system_passed, row["system_tasks"]),
@@ -197,10 +206,11 @@ def report_lines(suite, report, failures, minimum, default, args, shown_signs, u
     return lines
 
 
-def next_lines(suite, folder, minimum, baseline, answered):
+def next_lines(suite, folder, minimum, baseline, answered, block_new=True):
     record, block = (shlex.quote(Path(folder, name).as_posix()) for name in ("record.private.json", "card.md"))
     limit = " --min-passed %d" % minimum if minimum is not None else ""
-    limit += " --baseline %s --fail-on-regression" % shlex.quote(Path(baseline).as_posix()) if baseline else ""
+    limit += " --baseline %s%s" % (shlex.quote(Path(baseline).as_posix()), " --fail-on-regression" if block_new else "") \
+        if baseline else ""
     tasks = "%s%s" % (packs.PREFIX, suite.pack) if suite.pack else "TASKS.jsonl"
     lines = ["Files: %s holds the answers (private), %s the card." % (record, block),
              "Check the card: quantcheck card --check %s --tasks %s%s %s" % (block, tasks, limit, record), "", "Next:",
@@ -214,6 +224,21 @@ def next_lines(suite, folder, minimum, baseline, answered):
     return lines
 
 
+def stray(parser, extra):
+    """The error for an argument without an option. A key that was pasted here must not be repeated."""
+    if any(arg.startswith("-") and arg != "-" for arg in extra):
+        parser.error("unrecognized arguments: " + " ".join(extra))
+    value = extra[0]
+    name = ascii(re.split(r"[/\\]", value)[-1] if not value.startswith("hf:") else value)[1:-1]
+    known = {v.strip() for v in os.environ.values() if len(v.strip()) >= endpoint.KEY_LENGTH}
+    file = value.lower().endswith(".gguf") or value.startswith("hf:")
+    if len(name) > 200 or any(v == value or ("/" not in v and v in value) for v in known) or (SECRET.search(name) and not file):
+        name = "that is not shown, because it can be a key"
+    parser.error("the argument %s has no option in front of it. %s" % (name, (
+        "To check a model file, write --gguf FILE") if file else
+        "Write --model NAME for a model on a server, or --gguf FILE for a model file"))
+
+
 def build_parser():
     parser = outcome.Parser(
         prog="quantcheck quick", allow_abbrev=False,
@@ -222,6 +247,7 @@ def build_parser():
         epilog="Without --base-url, quantcheck sends one GET of the model list to %s at the ports %s, and to no other "
                "address. Exit codes are those of quantcheck text: 0 within the limits or no limits, 1 flagged, 2 no result, "
                "3 llama-server failed. --min-system-passed is no limit of quantcheck text. Below it quick also gives 1. "
+               "--max-newly-failed can give 0 where quantcheck text gives 1. "
                "Guide: %s" % (HOST, ", ".join(str(port) for port, _ in PORTS), GUIDE))
     parser.add_argument("--model", metavar="NAME", help="model name on the server")
     parser.add_argument("--base-url", metavar="URL", help="address of the server, for example http://127.0.0.1:11434/v1")
@@ -255,18 +281,53 @@ def make_folder(args, root, installed):
         os.mkdir(folder, 0o700)
     elif not os.path.isdir(folder):
         raise Stop("--out-dir is not a folder.")
-    elif any(os.path.lexists(os.path.join(folder, name)) for name in ("record.private.json", "card.md", "answers.jsonl")):
+    elif any(os.path.lexists(os.path.join(folder, name)) for name in ("record.private.json", "card.md", "answers.jsonl",
+                                                                          RUN_FILE)):
         raise Stop("--out-dir already holds a run. Give a new folder.")
     return folder, made
 
 
+def written_before(folder):
+    """The SHA-256 of the --junit and --json files that a stopped run of this folder wrote. The rule is that of sweep."""
+    path = Path(folder or "", WRITTEN)
+    if not folder or not path.is_file() or path.is_symlink():
+        return []
+    data = card.parse(card.decode(card.read(str(path), WRITTEN), WRITTEN))
+    found = data.get("sha256")
+    if data.get("schema") != WRITTEN_SCHEMA or type(found) is not list or not all(
+            isinstance(x, str) and card.DIGEST.fullmatch(x) for x in found):
+        raise Stop("%s in the --out-dir folder was not written by this version of quantcheck. Give a new folder." % WRITTEN)
+    return found
+
+
+def replace(path, data):
+    """Write one of our own files. A reader sees the old one or the new one, never a part."""
+    pending = Path(str(path) + ".new")
+    if pending.is_file() or pending.is_symlink():
+        pending.unlink()
+    outcome.write(pending, data)
+    os.replace(pending, path)
+
+
+def unfinished(folder):
+    """True if a stopped run left answers here that the same settings can go on from."""
+    return bool(folder) and os.path.isfile(os.path.join(folder, "answers.jsonl.partial"))
+
+
+def as_json(data):
+    return (json.dumps(data, indent=2) + "\n").encode("ascii")
+
+
 def check(args, root, installed):
+    begun = endpoint.now()
     suite = outcome.Suite(root, packs.resolve(args.tasks) if args.tasks else packs.path(args.pack or "smoke"))
     outcome.check_minimum(args.min_passed, suite)
     outcome.check_system_minimum(args.min_system_passed, suite)
     default = args.min_passed is None and args.baseline is None and suite.pack and suite.about["default_min_passed"]
     minimum = default or args.min_passed
-    outcome.new_files({"--junit": args.junit, "--json": args.json}, root, installed)
+    outcome.check_allowed(args.max_newly_failed, args.baseline, suite)
+    ours = written_before(args.out_dir)
+    outcome.new_files({"--junit": args.junit, "--json": args.json}, root, installed, ours)
     if args.baseline is not None:
         # A record that cannot be a baseline stops here and not after the run.
         outcome.usable_baseline(root, suite, args.baseline, bool(args.gguf))
@@ -275,54 +336,79 @@ def check(args, root, installed):
         problem = outcome.needs_llama(root, args.llama_bin)
         if problem:
             raise Stop(problem)
+        problem = None if args.gguf.startswith("hf:") else reasons.file_problem(root, args.gguf)
         target = None
     else:
         url, listed = find_server(args, root)
+        problem = None
         if args.model is None:
             choose_model(None, listed)
         target = {"url": url, "model": args.model, "key_env": args.key_env}
-    row = {"label": outcome.shown(args.model or os.path.basename(args.gguf)) or card.NO_NAME, "state": "answered",
+    name = args.model or os.path.basename(args.gguf)
+    row = {"label": outcome.shown(name) or card.NO_NAME, "state": "answered",
            "reason": "", "tasks": None, "passed": None, "newly_failed": None, "result": None, "gates_failed": [],
            "record_sha256": None, **dict.fromkeys(signs.NAMES), "thinking_removed": None, "reasoning_fields_left_out": None,
            "failures": []}
     outcome.with_system_limit(row, args.min_system_passed)
 
-    def finish(code):
-        outcome.write_results(outcome.results(args, "quick", suite, minimum, outcome.STORED if args.baseline else None,
-                                              [row], code))
+    def finish(code, folder=args.out_dir, times=None):
+        files = outcome.results(args, "quick", suite, minimum, outcome.STORED if args.baseline else None, [row], code,
+                                times or (begun, endpoint.now()))
+        if files and unfinished(folder):  # so that the same command can replace them
+            digests = sorted({card.sha256(data) for data in files.values()} | set(ours))
+            replace(Path(folder, WRITTEN), as_json({"schema": WRITTEN_SCHEMA, "sha256": digests}))
+        outcome.write_results(files, ours)
+        if folder and not unfinished(folder) and os.path.isfile(os.path.join(folder, WRITTEN)):
+            os.unlink(os.path.join(folder, WRITTEN))
         return code
 
-    if target:
+    if target or problem:
         try:
+            if problem:
+                raise Stop(problem)
             choose_model(args.model, listed)
         except Stop as exc:
             row.update(state="no_answer", reason=outcome.plain(str(exc)))
-            note("quantcheck quick: no result. %s" % exc)
+            note("quantcheck quick: no result. %s" % exc.new)
             return finish(2)
     folder, made = make_folder(args, root, installed)
-    record = Path(folder, "record.private.json")
+    same = "the same command" + ("" if args.out_dir else " with --out-dir %s" % shlex.quote(folder))
+    record, run_file = Path(folder, "record.private.json"), Path(folder, RUN_FILE)
     try:
         if target:
-            outcome.server_record(root, installed, suite, target, Path(folder, "answers.jsonl"), record, options, "--base-url")
+            outcome.server_record(root, installed, suite, target, Path(folder, "answers.jsonl"), record, options, "--base-url",
+                                  "Run %s again" % same, outcome.environment())
+            run = card.parse(Path(folder, "answers.jsonl.run.json").read_text(encoding="utf-8"))
         else:
+            note("quantcheck quick: starting llama-server with %s and asking %d tasks. %s more is printed until all are done"
+                 % (row["label"], len(suite.tasks), "If the file is not on this machine yet, it is downloaded first. After that nothing"
+                    if args.gguf.startswith("hf:") else "Nothing"))
+            run = {"schema": RUN_SCHEMA, "notice": RUN_NOTICE, "quantcheck": __version__, "requested": {
+                "model_file": row["label"], "pack": suite.pack, "pack_version": suite.version, "tasks_sha256": suite.sha256,
+                "max_tokens": args.max_tokens}, "environment": outcome.environment(root, args.llama_bin, True),
+                "started_utc": endpoint.now()}
             outcome.file_record(suite, args.gguf, record, options)
+            run.update(answers=len(suite.tasks), record_sha256=card.sha256(record.read_bytes()), finished_utc=endpoint.now())
+            outcome.write(run_file, as_json(run))
         report, failures = outcome.judge(root, suite, record, minimum, args.baseline)
-        text = card.markdown(card.make(root, str(record), suite.path, args.baseline, minimum, args.baseline is not None))
+        outcome.allow(report, args.max_newly_failed)
+        block_new = args.baseline is not None and not args.max_newly_failed
+        text = card.markdown(card.make(root, str(record), suite.path, args.baseline, minimum, block_new))
     except (Stop, card.Refused) as exc:
+        exc = with_advice(exc, args, root, same if target else None, folder)
         if made and not os.listdir(folder):
             os.rmdir(folder)
         elif target:
-            note("quantcheck quick: the answers so far are in %s. Add --out-dir %s%s to go on, if the line above does not "
-                 "say that this is not possible" % (folder, shlex.quote(folder), " and give new names for the result files"
-                                                    if args.junit or args.json else ""))
+            note("quantcheck quick: the answers so far are in %s" % folder)
         row.update(state="no_answer", reason=outcome.plain(str(exc)))
-        note(("quantcheck quick: no result. %s" % getattr(exc, "new", exc)).rstrip())
-        return finish(getattr(exc, "code", 2))
+        note(("quantcheck quick: no result. %s" % exc.new).rstrip())
+        return finish(exc.code, folder)
     except KeyboardInterrupt:
         if made and not os.listdir(folder):
             os.rmdir(folder)
         raise
-    outcome.write(Path(folder, "card.md"), text.encode("ascii"))
+    first = outcome.identity("server" if target else "file", name, run["started_utc"], run["quantcheck"])
+    outcome.write(Path(folder, "card.md"), (first + "\n\n" + text).encode("ascii"))
     unexplained = outcome.without_reason(Path(folder, "answers.jsonl")) if target else ()
     found = outcome.signs_of(suite, record, failures, unexplained)
     shown = signs.lines(found, outcome.answers_of(record), [f["number"] for f in failures], args.max_tokens, advice(args))
@@ -340,14 +426,39 @@ def check(args, root, installed):
     outcome.with_system_limit(row, args.min_system_passed)
     full = outcome.with_answers(suite, record, failures) if args.show_answers else failures
     lines = report_lines(suite, report, full, minimum, default, args, shown, unexplained, row)
-    print("\n".join([*lines, "", text, *next_lines(suite, folder, minimum, args.baseline, "server" if target else "file")]))
+    print("\n".join([first, *lines, "", text, *next_lines(suite, folder, minimum, args.baseline, "server" if target else "file",
+                                                          block_new)]))
     sys.stdout.flush()
-    return finish(int(bool(row["gates_failed"])))
+    return finish(int(bool(row["gates_failed"])), folder, (run["started_utc"], run["finished_utc"]))
+
+
+def with_advice(exc, args, root, same, folder):
+    """The Stop with what is true for this case: how to go on, or what our own look at the file adds. For the screen and
+    for the result files. "same" names the command that goes on, and is None for a GGUF file. Where a repeat alone helps,
+    quantcheck endpoint has said so. Where an option or the target must change, there is no advice to repeat.
+    """
+    if not isinstance(exc, Stop):  # card.Refused
+        return Stop(str(exc))
+    said, new = str(exc), exc.new
+    if exc.said == "server_failure" and same is None and not args.gguf.startswith("hf:"):
+        said = new = reasons.with_look(root, args.gguf, said)
+    elif exc.said and reasons.code_in(said) is None:
+        said = new = outcome.explained(exc)
+    more = None
+    if exc.change == reasons.CAUSE:
+        more = "Remove this cause first. Then %s goes on from the saved answers." % same
+    elif exc.again is None and not exc.change:
+        more = "T%s goes on from the saved answers, but the same reply can come back." % str(same)[1:]
+    if more and same and unfinished(folder):
+        said, new = "%s %s" % (said, more), ("%s %s" % (new, more)).strip()
+    return Stop(said, exc.code, new, exc.change, exc.said)
 
 
 def main(argv, root, installed):
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args, extra = parser.parse_known_args(argv)
+    if extra:
+        stray(parser, extra)
     if root is None:
         return cli.fail("the bundled scripts are missing. Reinstall the package.")
     if args.gguf and (args.model or args.base_url or args.key_env or args.list):

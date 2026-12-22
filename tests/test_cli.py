@@ -17,7 +17,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 import llm_quantcheck  # noqa: E402
-from llm_quantcheck import cli, doctor  # noqa: E402
+from llm_quantcheck import cli, doctor, quick  # noqa: E402
 
 SCRIPT = """import json, os, sys
 print(json.dumps({"argv": sys.argv, "file": __file__, "name": __name__, "path": sys.path[0],
@@ -427,7 +427,7 @@ class DoctorTests(unittest.TestCase):
         self.assertEqual((data["ollama"]["host"], data["ollama"]["answers"]), (host, False))
         self.assertEqual(data["llama_cpp"], {"llama-perplexity": None, "llama-server": None})
         rows = {r["name"]: r for r in data["commands"]}
-        self.assertEqual({n.split()[0] for n in rows}, set(cli.COMMANDS) | {"demo"})
+        self.assertEqual({n.split()[0] for n in rows}, {n.split()[0] for _, names in cli.GROUPS for n in names})
         for name in ("demo", "verify", "digests", "text --answers", "convert-chat", "check-exports", "review"):
             self.assertTrue(rows[name]["ready"])
         for name in ("text --model", "compare", "compare --prompts", "screen"):
@@ -465,10 +465,11 @@ class DoctorTests(unittest.TestCase):
                 mock.patch.dict(os.environ, {"OLLAMA_HOST": "http://example.com:11434"}):
             data = doctor.report(ROOT, False)
             self.assertIs(doctor.ask_ollama, ask)
-            connect.assert_not_called()
             os.environ["OLLAMA_HOST"] = "::1"
             unusable = doctor.report(ROOT, False)
-            connect.assert_not_called()
+            # Only the addresses that quick tries by default, once for each report.
+            self.assertEqual(sorted(call.args for call in connect.call_args_list),
+                             sorted([(quick.HOST, port) for port, _ in quick.PORTS] * 2))
         for found, reason in ((data, "the address is not on this machine"),
                               (unusable, "OLLAMA_HOST is not a usable address")):
             self.assertFalse(found["ollama"]["answers"] or found["ollama"]["checked"])

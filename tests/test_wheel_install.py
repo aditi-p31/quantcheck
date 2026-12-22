@@ -59,7 +59,7 @@ BUNDLED = [
     "smoke_suite_v1.json",
 ]
 MODULES = ["__init__.py", "__main__.py", "card.py", "cli.py", "doctor.py", "endpoint.py", "hub.py", "outcome.py",
-           "packs.py", "quick.py", "signs.py", "sweep.py"]
+           "packs.py", "quick.py", "reasons.py", "signs.py", "sweep.py"]
 PACK_FILES = ["format.jsonl", "packs.json", "smoke.jsonl"]
 
 
@@ -152,7 +152,7 @@ class WheelInstallTests(unittest.TestCase):
         with tarfile.open(self.sdist) as archive:
             packed = {n.partition("/")[2] for n in archive.getnames()}
         self.assertFalse([n for n in packed if n.startswith(("results", "tests", "action.yml", ".github"))])
-        self.assertLessEqual({*BUNDLED, "docs/action.md", "docs/card.md", "docs/cli.md", "docs/packs.md", "docs/pypi.md",
+        self.assertLessEqual({*BUNDLED, "docs/action.md", "docs/card.md", "docs/ci.md", "docs/cli.md", "docs/packs.md", "docs/pypi.md",
                               "docs/quick.md", "docs/sweep.md", *("src/llm_quantcheck/task_packs/" + n for n in PACK_FILES)},
                              packed)
 

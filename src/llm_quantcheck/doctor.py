@@ -28,6 +28,18 @@ NO_PIP_FIX = ('this Python has no pip. With uv, run uv tool install --force "llm
               "https://github.com/aditi-p31/quantcheck/blob/main/docs/cli.md")
 
 
+# What a sub-command needs from you, or what this report did not try. The names of the rows come from cli.GROUPS.
+NEEDS = {"text --answers": "a task file and saved answers", "verify": "a saved code screen record", "card": "a saved result",
+         "digests": "a file with saved digests", "convert-chat": "a task file and saved chat requests and replies",
+         "check-exports": "QC_ settings, see its --help", "review": "QC_ settings, see its --help",
+         "endpoint": "a task file and a running server. Give its address with --url",
+         "quick": "a running server, see quantcheck quick --list, or llama-server for a GGUF file",
+         "sweep": "running servers, see quantcheck quick --list, or llama-server for GGUF files",
+         "text --model": "a task file and a GGUF file", "compare": "a full-precision GGUF file and GGUF builds of it",
+         "screen": "an Ollama tag", "hub ls": "a network connection, which was not tried",
+         "fetch": "a network connection, which was not tried"}
+
+
 def load(root, name, folder="harness"):
     """Import one of the repository's scripts as a module, without writing cache files."""
     saved = sys.path[:], sys.dont_write_bytecode
@@ -182,13 +194,19 @@ def report(root, installed, llama_bin=None):
     def llama(*names):
         return [{"what": n, "fix": llama_fix(n, llama_bin)} for n in names if not programs[n]]
 
-    for name in ("demo", "verify", "digests", "text --answers", "convert-chat", "check-exports", "review"):
-        add(name)
-    add("text --model", *llama("llama-server"))
-    add("compare", *llama("llama-perplexity"))
-    add("compare --prompts", *llama("llama-perplexity", "llama-server"))
-
-    add("screen", *screen_problems(data["evalplus"], data["ollama"], exceptions))
+    from llm_quantcheck import cli, quick
+    data["servers"] = [{"url": s["url"], "default_port_of": s["name"], "models": len(s["models"])} for s in quick.discover()[0]]
+    server = [] if data["servers"] or programs["llama-server"] else [
+        {"what": "a model server at a default address, or llama-server",
+         "fix": "start your model server, or name its address in the command. For a GGUF file: " + llama_fix("llama-server", llama_bin)}]
+    missing = {"text --model": llama("llama-server"), "compare": llama("llama-perplexity"),
+               "compare --prompts": llama("llama-perplexity", "llama-server"),
+               "screen": screen_problems(data["evalplus"], data["ollama"], exceptions), "quick": server, "sweep": server}
+    # The list of the help page, so that a new sub-command cannot be forgotten here.
+    for name in (name for _, names in cli.GROUPS for name in names):
+        for row in {"text": ("text --answers",), "compare": ("compare", "compare --prompts")}.get(name, (name,)):
+            add(row, *missing.get(row, ()))
+            data["commands"][-1]["needs"] = NEEDS.get(row)
     return data
 
 
@@ -214,6 +232,8 @@ def render(data):
         else:
             text = ("no answer (%s)" if ollama["checked"] else "not checked, %s") % ollama["detail"]
         line("Ollama server", "%s, %s" % (ollama["host"], text))
+    for server in data.get("servers", ()):
+        line("model server", "%s, the default port of %s, models: %d" % (server["url"], server["default_port_of"], server["models"]))
     for name, path in (data["llama_cpp"] or {}).items():
         line(name, path or "not found")
     cache = data["hub_cache"]
@@ -225,6 +245,8 @@ def render(data):
         # Two missing programs can share one fix.
         for fix in dict.fromkeys(m["fix"] for m in row["missing"]):
             lines.append("  %-17s fix: %s" % ("", fix))
+        if row.get("needs"):
+            lines.append("  %-17s needs: %s" % ("", row["needs"]))
     return "\n".join(lines)
 
 

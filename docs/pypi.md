@@ -9,10 +9,13 @@ verifies saved records offline.
 Python 3.9 or newer, no other packages.
 
 ```sh
-pip install llm-quantcheck
-quantcheck demo      # offline example, no model needed
-quantcheck doctor    # what is ready on this machine
+python3 -m pip install llm-quantcheck
+quantcheck demo           # offline example, no model needed
+quantcheck doctor         # what is ready on this machine
+quantcheck quick --list   # models on a running server of this machine
 ```
+
+If the command `quantcheck` is not found, run `python3 -m llm_quantcheck` in its place.
 
 With pipx: `pipx install llm-quantcheck`.
 With uv: `uvx llm-quantcheck demo`.
@@ -47,12 +50,28 @@ The package name is `llm-quantcheck`. The PyPI package named `quantcheck` is a d
 The code screen runs programs written by a model. Use a test machine or container without
 private files or credentials.
 
+## Licence
+
+The code is under the MIT License. The task packs `smoke` and `format` are not in the list of `LICENSE-DATA`, so they fall under
+the licence of the code. The files that `LICENSE-DATA` lists are under CC BY 4.0. One of them, `smoke_suite_v1.json` of the
+code screen, is in this package.
+
+## Cite
+
+- The paper: Aditi Patodiya, "Broken on Arrival: Non-Functional Quantized LLM Artifacts in Public Model Registries and How to
+  Catch Them", 2026, [arXiv:2609.05881](https://arxiv.org/abs/2609.05881), DOI 10.48550/arXiv.2609.05881.
+- The archive of the tool and the data: DOI [10.5281/zenodo.24211655](https://doi.org/10.5281/zenodo.24211655). Name the version
+  that `quantcheck --version` prints. The archive can hold another version.
+
+The task packs, `quantcheck quick` and `quantcheck sweep` are newer than the paper and are not evaluated in it.
+
 ## More
 
 - [Command guide](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli.md)
 - [First check of one model](https://github.com/aditi-p31/quantcheck/blob/main/docs/quick.md)
 - [Many builds in one table](https://github.com/aditi-p31/quantcheck/blob/main/docs/sweep.md)
 - [Bundled tasks](https://github.com/aditi-p31/quantcheck/blob/main/docs/packs.md)
+- [GitLab CI and Jenkins](https://github.com/aditi-p31/quantcheck/blob/main/docs/ci.md)
 - [Result cards](https://github.com/aditi-p31/quantcheck/blob/main/docs/card.md)
 - [Check your own answers](https://github.com/aditi-p31/quantcheck/blob/main/examples/text/README.md)
 - [CI example](https://github.com/aditi-p31/quantcheck/blob/main/examples/ci/README.md)

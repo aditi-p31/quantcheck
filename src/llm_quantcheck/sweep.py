@@ -14,7 +14,7 @@ import re
 import sys
 import time
 
-from llm_quantcheck import __version__, card, cli, doctor, endpoint, hub, outcome, packs, signs
+from llm_quantcheck import __version__, card, cli, doctor, endpoint, hub, outcome, packs, reasons, signs
 from llm_quantcheck.cli import note
 from llm_quantcheck.outcome import Stop, shown
 
@@ -36,6 +36,9 @@ OPTION_KEYS = {"minimum_passed", "baseline", "baseline_record_sha256", "max_toke
                "strip_thinking", "timeout"}
 TARGET_KEYS = {"label", "target", "target_sha256", "state", "reason", "seconds", "record_sha256"}
 RUN_KEYS = {"tool_version", "started_utc", "finished_utc", "made", "skipped"}
+# An index without "environment" is from before 2026-12-22. Its table has no lines for failed tasks and its cards no first line.
+ENVIRONMENT = "environment"  # of the last start in the index, and of each start under runs
+MADE_KEYS = {"started_utc", "tool_version"}  # only for a GGUF target. A server target has both in its .run.json file
 TABLES = ("table.csv", "table.jsonl", "table.md")
 DIGESTS = ("answers_sha256", "model_sha256", "server_sha256", "template_sha256")
 COLUMNS = ("label", "requested_model", "model", "source", "state", "tasks", "passed", "newly_failed", "result", "gates_failed",
@@ -45,6 +48,7 @@ COLUMNS = ("label", "requested_model", "model", "source", "state", "tasks", "pas
            "grader_sha256", "reason")
 SYSTEM_LIMIT = "minimum_system_passed"  # this key and these columns are there only with --min-system-passed
 SYSTEM_COLUMNS = (SYSTEM_LIMIT, "system_passed")
+ALLOWED = "max_newly_failed"  # this key is there only if --max-newly-failed is not 0
 
 
 def columns(options):
@@ -214,7 +218,21 @@ def server_facts(folder, label, source):
             "server_quantization": shown(server.get("quantization")), "server_model_digest": shown(server.get("model_digest"))}
 
 
-def make_row(root, folder, suite, entry, options, baseline_ready):
+def first_line(folder, entry):
+    """The line above the card of a target: the model or the file, and the start of the run that gave the answers."""
+    target, made = parse_target(entry["target"]), entry
+    if target["kind"] == "server":
+        saved = card.parse(card.decode(card.read(str(folder.answers(entry["label"])) + ".run.json", ".run.json"), ".run.json"))
+        made = {"started_utc": saved["started_utc"], "tool_version": saved["quantcheck"]}
+    return outcome.identity(target["kind"], target["model"] if target["kind"] == "server" else
+                            re.split(r"[/\\]", target["path"])[-1], made.get("started_utc"), made.get("tool_version"))
+
+
+def card_text(folder, entry, facts, old):
+    return ("" if old else first_line(folder, entry) + "\n\n") + card.markdown(facts)
+
+
+def make_row(root, folder, suite, entry, options, baseline_ready, old=False):
     """One row of the table from the saved record. Returns (row, failures, facts for the card)."""
     label, minimum, baseline = entry["label"], options["minimum_passed"], options["baseline"]
     row, system = dict.fromkeys(columns(options)), options.get(SYSTEM_LIMIT)
@@ -240,8 +258,9 @@ def make_row(root, folder, suite, entry, options, baseline_ready):
             raise
         # The counts can still be read without the baseline, but a result would hide the missing comparison.
         report, failures = outcome.judge(root, suite, record, minimum)
-        row.update(state="not_compared", reason=str(exc))
+        row.update(state="not_compared", reason=str(exc) if old else outcome.explained(exc))
         against = None
+    outcome.allow(report, options.get(ALLOWED, 0))
     data = card.read(str(record), "record")
     saved = card.parse(card.decode(data, "record"))
     source = saved["source"]
@@ -265,7 +284,7 @@ def make_row(root, folder, suite, entry, options, baseline_ready):
         row.update(thinking_removed=removed["answers_changed"], reasoning_fields_left_out=removed["reasoning_fields_left_out"])
     outcome.with_system_limit(row, system)
     return row, failures, card.make(root, str(record), suite.path, str(against) if against else None, minimum,
-                                    against is not None)
+                                    against is not None and not options.get(ALLOWED, 0))
 
 
 def make_rows(root, folder, suite, index):
@@ -273,7 +292,8 @@ def make_rows(root, folder, suite, index):
     options, baseline = index["options"], index["options"]["baseline"]
     ready = baseline == outcome.STORED or any(
         e["label"] == baseline and e["state"] != "no_answer" for e in index["targets"])
-    return [make_row(root, folder, suite, entry, options, ready) for entry in index["targets"]]
+    return [make_row(root, folder, suite, entry, options, ready, ENVIRONMENT not in index)
+            for entry in index["targets"]]
 
 
 # ---------------------------------------------------------------- the table
@@ -302,9 +322,21 @@ def as_jsonl(rows):
     return "".join(json.dumps(row) + "\n" for row in rows)
 
 
-def as_markdown(rows, index, suite):
+def failed_lines(rows, failed, baseline):
+    """One line for each target with failed tasks. An own task has its number, because its name can be private."""
+    lines = []
+    for row, failures in zip(rows, failed):
+        if failures:
+            new = [f["task"] for f in failures if f["newly_failed"]]
+            line = "- %s failed: %s." % (row["label"], ", ".join(f["task"] for f in failures))
+            compared = baseline and row["label"] != baseline and row["newly_failed"] is not None
+            lines.append(line + (" Newly failed: %s." % (", ".join(new) or "none") if compared else ""))
+    return ["Failed tasks:", "", *lines, ""] if lines else []
+
+
+def as_markdown(rows, index, suite, failed):
     minimum, baseline = index["options"]["minimum_passed"], index["options"]["baseline"]
-    limits, system = outcome.limits_text(minimum, len(suite.tasks), baseline), index["options"].get(SYSTEM_LIMIT)
+    limits, system = outcome.limits_text(minimum, len(suite.tasks), baseline, index["options"].get(ALLOWED, 0)), index["options"].get(SYSTEM_LIMIT)
     if system is not None:
         ours = outcome.system_text(system, suite.system_tasks)
         limits = ours if limits == "none" else limits + " and " + ours
@@ -331,6 +363,7 @@ def as_markdown(rows, index, suite):
     lines += ["",
              *card.table(["Label", "Model asked for", "Model as reported", "Passed", "Newly failed",
                           "Result with these limits: " + limits, "Failed rules", "Seconds"], first), ""]
+    lines += failed_lines(rows, failed, baseline) if ENVIRONMENT in index else []
     done = [row for row in rows if row["tasks"]]
     if done:
         lines += ["What the answers show, read by quantcheck sweep from the records and not by the grader. These signs change no "
@@ -358,8 +391,8 @@ def as_markdown(rows, index, suite):
     return "\n".join(lines) + "\n"
 
 
-def tables(rows, index, suite):
-    return dict(zip(TABLES, (as_csv(rows, columns(index["options"])), as_jsonl(rows), as_markdown(rows, index, suite))))
+def tables(rows, index, suite, failed):
+    return dict(zip(TABLES, (as_csv(rows, columns(index["options"])), as_jsonl(rows), as_markdown(rows, index, suite, failed))))
 
 
 # ---------------------------------------------------------------- the run
@@ -376,8 +409,9 @@ class Sweep:
         self.suite = outcome.Suite(root, packs.resolve(args.tasks) if args.tasks else packs.path(args.pack or "smoke"))
         outcome.check_minimum(args.min_passed, self.suite)
         outcome.check_system_minimum(args.min_system_passed, self.suite)
+        outcome.check_allowed(args.max_newly_failed, args.baseline, self.suite)
         self.targets = read_targets(args)
-        self.change = set()  # labels of targets that the same command cannot help
+        self.change = {}  # labels of targets that the same command alone cannot help, and how they go on, see reasons.py
         labels = [t["label"] for t in self.targets]
         self.stored = None  # the bytes of a stored record as the baseline
         if args.strip_thinking and any(t["kind"] == "file" for t in self.targets):
@@ -402,7 +436,8 @@ class Sweep:
                 if server.leaks([target["shown"], target["label"], args.out_dir, args.junit, args.json, args.key_header]):
                     raise Stop("the key is part of a target. Give only the name of its variable, as key-env=NAME.")
             elif not target["path"].startswith("hf:") and not os.path.isfile(target["path"]):
-                raise Stop("%s: the GGUF file is not found." % target["label"])
+                raise Stop("%s: %s" % (target["label"], reasons.file_problem(root, target["path"])
+                                       if os.path.lexists(target["path"]) else "the GGUF file is not found."))
         if args.key_header is not None and not any(t.get("key_env") for t in self.targets):
             raise Stop("--key-header needs a target with key-env=NAME.")
         if args.out_dir is None:
@@ -421,6 +456,7 @@ class Sweep:
                         "max_tokens": args.max_tokens, "max_tokens_field": args.max_tokens_field, "seed": not args.no_seed,
                         "strip_thinking": args.strip_thinking, "timeout": args.timeout}
         self.options.update({} if args.min_system_passed is None else {SYSTEM_LIMIT: args.min_system_passed})
+        self.options.update({ALLOWED: args.max_newly_failed} if args.max_newly_failed else {})
 
     def lock(self):
         """Make the folder if it is not there, and keep a second sweep out of it."""
@@ -469,8 +505,8 @@ class Sweep:
         self.runs[-1]["finished_utc"] = endpoint.now() if complete else None
         about = {"pack": self.suite.pack, "pack_version": self.suite.version, "sha256": self.suite.sha256,
                  "count": len(self.suite.tasks), "file": TASKS}
-        return {"schema": SCHEMA, "notice": NOTICE, "tool": "QuantCheck", "tool_version": __version__, "tasks": about,
-                "options": self.options, "targets": entries, "runs": self.runs, "complete": complete, "files": {},
+        return {"schema": SCHEMA, "notice": NOTICE, "tool": "QuantCheck", "tool_version": __version__, ENVIRONMENT: self.runs[-1][ENVIRONMENT],
+                "tasks": about, "options": self.options, "targets": entries, "runs": self.runs, "complete": complete, "files": {},
                 "result_files": self.result_files}
 
     def save_index(self, index):
@@ -517,26 +553,47 @@ class Sweep:
             if target["kind"] == "server":
                 server, _, _ = endpoint.connect(self.root, target["url"], target["key_env"], self.args.timeout,
                                                 self.args.allow_http, self.args.key_header if target["key_env"] else None)
-                if not outcome.is_listed(target["model"], outcome.listed_models(server)):
-                    raise Stop("the server does not list this model")
+                listed = outcome.listed_models(server)
+                if not outcome.is_listed(target["model"], listed):
+                    raise Stop("the server does not list this model. It reports: %s" % (
+                        outcome.names(listed, True) or "no model"), change=reasons.TARGET)
                 outcome.server_record(self.root, self.installed, self.suite, target, answers, record, options,
                                       "the target")
             else:
+                problem = None if target["path"].startswith("hf:") else reasons.file_problem(self.root, target["path"])
+                if problem:
+                    raise Stop(problem, change=reasons.CAUSE)
                 outcome.file_record(self.suite, target["path"], record, options)
         except (Stop, endpoint.EndpointError) as exc:
-            if exc.change:
-                self.change.add(label)
+            said, change = str(exc), exc.change
+            if target["kind"] == "file" and getattr(exc, "said", None) is None:
+                change = change or reasons.CAUSE  # a download that failed. Its reason can be lasting
+            elif getattr(exc, "said", None) == "server_failure" and not target["path"].startswith("hf:"):
+                said = reasons.with_look(self.root, target["path"], said)
+            if change:
+                self.change[label] = change
             # In a table there is no option --url. The rest of the reason names no address.
-            return outcome.plain(outcome.in_our_words(str(exc), "the target"))
+            return outcome.plain(outcome.in_our_words(said, "the target"))
         for made, place in reversed(list(zip(new.of(label), self.folder.of(label)))):  # the record is the last one
             if made.is_file():
                 os.replace(made, place)
         return ""
 
+    def made_by(self, label):
+        """The start and the version of the run that made a kept record of a GGUF file. An older index has only those of
+        the whole sweep, so then only the version is known.
+        """
+        if parse_target(self.old[label]["target"])["kind"] == "server":
+            return {}
+        first = next((run for run in reversed(self.runs) if label in run["made"]), None)
+        known = {"tool_version": first["tool_version"]} if first else {}
+        return {**known, **{key: self.old[label][key] for key in MADE_KEYS if key in self.old[label]}}
+
     def run(self):
         entries, made, skipped = [], [], []
+        about = outcome.environment(self.root, self.args.llama_bin, any(t["kind"] == "file" for t in self.targets))
         self.runs.append({"tool_version": __version__, "started_utc": endpoint.now(), "finished_utc": None, "made": made,
-                          "skipped": skipped})
+                          "skipped": skipped, ENVIRONMENT: about})
         # Targets of an earlier start that are not named now stay in the table only if they are given again.
         for number, target in enumerate(self.targets, 1):
             label = target["label"]
@@ -547,19 +604,22 @@ class Sweep:
             if usable and not self.args.force:
                 note("quantcheck sweep: %s: skipped, its record exists and passes the replay" % place)
                 entry.update(seconds=self.old[label]["seconds"], record_sha256=self.old[label]["record_sha256"])
+                entry.update(self.made_by(label))
                 skipped.append(label)
             else:
                 note("quantcheck sweep: %s: start" % place)
-                begun = time.monotonic()
+                begun, started = time.monotonic(), endpoint.now()
                 reason = self.ask(target)
                 entry["seconds"] = round(time.monotonic() - begun, 1)
                 if not reason:
                     entry["record_sha256"] = card.sha256(self.folder.record(label).read_bytes())
+                    entry.update({"started_utc": started, "tool_version": __version__} if target["kind"] == "file" else {})
                 else:
                     entry.update(state="no_answer", reason=reason)
                     if usable:
                         entry.update(record_sha256=self.old[label]["record_sha256"], seconds=self.old[label]["seconds"],
                                      reason=reason + KEPT)
+                        entry.update(self.made_by(label))
                     note("quantcheck sweep: %s: no result. The sweep goes on" % place)
                 made.append(label)
             entries.append(entry)
@@ -576,12 +636,12 @@ class Sweep:
         rows = [row for row, _, _ in made]
         for entry, row in zip(entries, rows):
             entry.update({"system_passed": row["system_passed"]} if SYSTEM_LIMIT in self.options else {})
-        for row, _, facts in made:
+        for entry, (row, _, facts) in zip(entries, made):
             if facts is not None:
-                self.folder.replace("cards/%s.md" % row["label"], card.markdown(facts).encode("ascii"))
+                self.folder.replace("cards/%s.md" % row["label"], card_text(self.folder, entry, facts, False).encode("ascii"))
             elif self.folder.card(row["label"]).is_file():  # of an earlier start. This row has no counts
                 self.folder.card(row["label"]).unlink()
-        for name, text in tables(rows, index, self.suite).items():
+        for name, text in tables(rows, index, self.suite, [failures for _, failures, _ in made]).items():
             self.folder.replace(name, text.encode("ascii"))
         index["files"] = {name: card.sha256((self.folder.path / name).read_bytes()) for name in self.folder.files()}
         code = exit_code(rows)
@@ -591,7 +651,7 @@ class Sweep:
                 failures = outcome.with_answers(self.suite, self.folder.record(row["label"]), failures)
             targets.append(dict(row, failures=failures))
         results = outcome.results(self.args, "sweep", self.suite, self.args.min_passed, self.options["baseline"], targets,
-                                  code)
+                                  code, (index["runs"][0]["started_utc"], index["runs"][-1]["finished_utc"]))
         self.result_files.extend({card.sha256(data) for data in results.values()} - set(self.result_files))
         self.save_index(index)
         outcome.write_results(results, self.result_files)
@@ -626,14 +686,27 @@ class Sweep:
             # If the baseline has a record, the text screen refused the comparison with it.
             unlike = [] if base and base["state"] == "no_answer" else alone
             waits = alone if base and base["label"] in self.change else []  # they need another start of the baseline
-            stuck = [label for label in bad if label in self.change or label in waits]
+            how = self.change.get(base["label"]) if waits else None
+            stuck = [label for label in bad if self.change.get(label) is True or (label in waits and how is True)]
+            wrong = [label for label in bad if self.change.get(label) == reasons.TARGET]
+            cause = [label for label in bad if self.change.get(label) == reasons.CAUSE]
+            waits = [label for label in waits if label not in stuck]
             if stuck:
                 words += ("The same command again does not help for %s. Follow the reason above, with a new --out-dir. "
                           % ", ".join(stuck))
+            if wrong:
+                words += ("The same command again does not help for %s. Correct the target as the reason above says, and give it "
+                          "another LABEL= or a new --out-dir. " % ", ".join(wrong))
+            if cause:
+                words += ("For %s, first remove the cause that the reason above names. Then the same command goes on. "
+                          % ", ".join(cause))
+            if waits:
+                words += "%s can be compared once the baseline has a result. " % ", ".join(waits)
             if unlike:
                 words += "The same command again does not help for %s. Use another --baseline. " % ", ".join(unlike)
-            if len(stuck) + len(unlike) < len(bad):
-                words += "Run the same command again to go on%s. " % (" with the others" if stuck or unlike else "")
+            told = len(stuck) + len(wrong) + len(cause) + len(waits) + len(unlike)
+            if told < len(bad):
+                words += "Run the same command again to go on%s. " % (" with the others" if told else "")
         if flagged:
             words += "Flagged with the limits of this sweep: %s." % ", ".join(flagged)
             ours = [row["label"] for row in rows if outcome.SYSTEM_GATE in row["gates_failed"]]
@@ -680,9 +753,9 @@ def table_difference(name, got, want):
     return "%s: the number of lines or the line ends differ" % name
 
 
-def keys_difference(name, value, expected):
+def keys_difference(name, value, expected, optional=frozenset()):
     """The first key that is missing in a part of the index or that does not belong there, or None."""
-    odd = sorted(set(value) ^ expected)
+    odd = sorted((set(value) ^ expected) - optional)
     return "%s: the key %s is %s" % (name, ascii(odd[0]), "missing" if odd[0] in expected else "not expected") if odd else None
 
 
@@ -690,9 +763,9 @@ def index_difference(root, folder, index, suite):
     """The first thing in the index that cannot be right, or None. What the table shows is compared with the table."""
     ours = SYSTEM_LIMIT in index["options"]
     options, target = (OPTION_KEYS | {SYSTEM_LIMIT}, TARGET_KEYS | {"system_passed"}) if ours else (OPTION_KEYS, TARGET_KEYS)
-    parts = [("index.json", index, INDEX_KEYS), ("options", index["options"], options)]
-    parts += [("targets[%d]" % i, entry, target) for i, entry in enumerate(index["targets"])]
-    parts += [("runs[%d]" % i, run, RUN_KEYS) for i, run in enumerate(index["runs"])]
+    parts = [("index.json", index, INDEX_KEYS, {ENVIRONMENT}), ("options", index["options"], options, {ALLOWED})]
+    parts += [("targets[%d]" % i, entry, target, MADE_KEYS) for i, entry in enumerate(index["targets"])]
+    parts += [("runs[%d]" % i, run, RUN_KEYS, {ENVIRONMENT}) for i, run in enumerate(index["runs"])]
     for part in parts:
         found = keys_difference(*part)
         if found:
@@ -701,6 +774,13 @@ def index_difference(root, folder, index, suite):
     if ours and (type(limit) is not int or not 1 <= limit <= suite.system_tasks):
         return "%s: the index has %s, expected is a number from 1 to %d, the tasks with a system message" % (
             SYSTEM_LIMIT, ascii(limit), suite.system_tasks)
+    allowed = index["options"].get(ALLOWED)
+    if ALLOWED in index["options"] and (type(allowed) is not int or not 0 < allowed < len(suite.tasks)
+                                        or index["options"]["baseline"] is None):
+        return "%s: the index has %s, expected is a number from 1 to %d, and a baseline" % (
+            ALLOWED, ascii(allowed), len(suite.tasks) - 1)
+    if index.get(ENVIRONMENT) != index["runs"][-1].get(ENVIRONMENT):
+        return "environment: it is not the one of the last start"
     path, want = folder.path / BASELINE, index["options"]["baseline_record_sha256"]
     if want != (card.sha256(path.read_bytes()) if path.is_file() else None) or (want is None) is (
             index["options"]["baseline"] == outcome.STORED):
@@ -802,14 +882,15 @@ def compare_folder(root, folder, index):
     def text(name):
         return card.decode(card.read(str(folder.path / name), name), name)
 
-    for name, want in tables(rows, index, suite).items():
+    for name, want in tables(rows, index, suite, [failures for _, failures, _ in made]).items():
         found = table_difference(name, text(name), want)
         if found:
             return found, None
-    for row, _, facts in made:
+    for entry, (row, _, facts) in zip(index["targets"], made):
         name = "cards/%s.md" % row["label"]
-        if facts is not None and text(name) != card.markdown(facts):
-            return "%s: %s" % (name, card.markdown_difference(text(name), facts) or "there is text outside the card"), None
+        if facts is not None and text(name) != card_text(folder, entry, facts, ENVIRONMENT not in index):
+            return "%s: %s" % (name, card.markdown_difference(text(name), facts)
+                               or "the text outside the card is not the one that this command writes"), None
     for entry in index["targets"]:
         record = folder.record(entry["label"])
         if entry["record_sha256"] != (card.sha256(record.read_bytes()) if record.is_file() and (

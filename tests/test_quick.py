@@ -69,14 +69,15 @@ class RunTests(QuickCase):
         server = self.serve({"tiny": good})
         code, out, err = self.call("--base-url", server.url, "--model", "tiny", "--out-dir", "out")
         self.assertEqual(code, 0, err)
-        self.assertTrue(out.startswith("Measured: 22 of 22 tasks passed (pack smoke version 2).\n"))
+        self.assertTrue(out.split("\n", 1)[1].startswith("Measured: 22 of 22 tasks passed (pack smoke version 2).\n"))
         self.assertIn("at least 17 of 22 tasks must pass (the default of this pack", out)
         self.assertIn("With these limits the result is within_limits.", out)
         self.assertNotIn("Failed tasks", out)
         for words in ("quantcheck compare --help", "quantcheck screen --help", "quantcheck sweep --help",
                       "This run does not show how good the model is", "The model file behind it was not checked."):
             self.assertIn(words, out)
-        text = Path("out/card.md").read_text(encoding="ascii")
+        first, text = Path("out/card.md").read_text(encoding="ascii").split("\n\n", 1)
+        self.assertEqual(first, out.splitlines()[0])
         self.assertIn(text, out)
         line = next(x for x in out.splitlines() if x.startswith("Check the card: ")).split(": ", 1)[1]
         self.assertEqual(self.call(*line.split()[2:], command="card")[0], 0)
@@ -86,7 +87,7 @@ class RunTests(QuickCase):
         server = self.serve({"tiny": broken})
         code, out, err = self.call("--base-url", server.url, "--model", "tiny", "--out-dir", "out")
         self.assertEqual(code, 1, err)
-        self.assertRegex(out.splitlines()[0], r"^Measured: \d+ of 22 tasks passed \(pack smoke version 2\)\.$")
+        self.assertRegex(out.splitlines()[1], r"^Measured: \d+ of 22 tasks passed \(pack smoke version 2\)\.$")
         self.assertRegex(out, r"  fruit-color +failed rules: excludes\n")
         self.assertNotIn("written to find", out)
         self.assertNotIn("empty_answer, garbled_text", out)
@@ -154,7 +155,7 @@ class RunTests(QuickCase):
         code, out, _ = self.call("--base-url", server.url, "--model", "tiny", "--tasks", "smoke", "--out-dir", "out",
                                  "--min-passed", 1, "--junit", "r.xml", "--json", "r.json")
         self.assertEqual(code, 1)
-        self.assertTrue(out.startswith("Measured: 0 of 1 tasks passed (own task file)."))
+        self.assertTrue(out.split("\n", 1)[1].startswith("Measured: 0 of 1 tasks passed (own task file)."))
         for name in ("r.xml", "r.json"):
             self.assertIn("task_001", Path(name).read_text(encoding="utf-8"))
             self.assertNotIn("private-name", Path(name).read_text(encoding="utf-8"))
@@ -223,10 +224,10 @@ class RunTests(QuickCase):
         ask = ("--base-url", server.url, "--model", "tiny", "--out-dir", "out")
         code, _, err = self.call(*ask)
         self.assertEqual(code, 2)
-        self.assertIn("Add --out-dir out to go on", err)
+        self.assertIn("The same command goes on from the saved answers, but the same reply can come back.", err)
         calls.clear()
         code, _, err = self.call(*ask[:-1], "two", "--json", "r.json")
-        self.assertIn("Add --out-dir two and give new names for the result files to go on", err)
+        self.assertIn("The same command goes on from the saved answers, but the same reply can come back.", err)
         calls[:] = "123456"
         code, out, _ = self.call(*ask)
         self.assertEqual((code, len(calls)), (0, 23), out)
@@ -253,7 +254,7 @@ class SignTests(QuickCase):
     def test_an_unchanged_build_with_two_wrong_answers(self):
         code, out, shown, target = self.quick("unchanged-0.5b")
         self.assertEqual(code, 0)
-        self.assertTrue(out.startswith("Measured: 20 of 22 tasks passed"))
+        self.assertTrue(out.split("\n", 1)[1].startswith("Measured: 20 of 22 tasks passed"))
         self.assertEqual(shown, [
             "  None of these signs: empty, at the token limit, without a finish reason, identical, repeating, chat format markers, "
             "thinking block, failed task with a system message. The 2 failed tasks have answers of at most 1 word that their rules do not accept."])
@@ -395,7 +396,7 @@ class SystemLimitTests(QuickCase):
             dropped = name == "format-no-system"
             limits = ("--tasks", "tasks.jsonl", "--min-passed", 13)  # 80 percent, rounded down
             code, out, _, _ = self.ask(server, name, name + "-off", *limits)
-            self.assertTrue(out.startswith("Measured: %d of 17 tasks passed" % passed))
+            self.assertTrue(out.split("\n", 1)[1].startswith("Measured: %d of 17 tasks passed" % passed))
             self.assertEqual((code, "give --min-system-passed 1" in out), (0, dropped))
             code, _, data, _ = self.ask(server, name, name + "-on", *limits, "--min-system-passed", 1)
             self.assertEqual((code, data["targets"][0]["gates_failed"]), (1, ["below_minimum_system"]) if dropped else (0, []))
@@ -418,7 +419,7 @@ class ThinkingTests(QuickCase):
                 self.assertNotIn("removed", out + err + Path("off%d/answers.jsonl" % number).read_text(encoding="utf-8"))
                 code, out, err = self.call(*ask, "on%d" % number, "--strip-thinking", "--json", "r%d.json" % number)
                 self.assertEqual(code, 0, out)
-                self.assertTrue(out.startswith("Measured: 22 of 22"))
+                self.assertTrue(out.split("\n", 1)[1].startswith("Measured: 22 of 22"))
                 words = "a thinking block was removed from 22 of 22 answers before they were saved"
                 self.assertIn(words, out)
                 self.assertIn(words, err)
@@ -706,17 +707,19 @@ class GuideTests(QuickCase):
         guide = (ROOT / "docs/quick.md").read_text(encoding="utf-8")
         blocks = [block.split("```", 1)[0] for block in guide.split("```text\n")[1:]]
         code, out, _ = self.call("--base-url", server.url, "--model", "demo:q2_k", "--out-dir", "second")
-        self.assertEqual((code, out), (1, blocks[0]))
+        time = re.compile(r"(?<=started )[0-9TZ:-]+")
+        self.assertEqual((code, time.sub("", out)), (1, time.sub("", blocks[0])))
         code, out, _ = self.call("--base-url", server.url, "--model", "demo:q8_0", "--out-dir", "first")
         self.assertEqual(code, 0)
-        self.assertTrue(out.startswith(blocks[1]))
+        self.assertTrue(time.sub("", out).startswith(time.sub("", blocks[1])))
 
     def test_the_options_in_the_guide_are_real(self):
         guide = (ROOT / "docs/quick.md").read_text(encoding="utf-8")
         options = {o for a in quick.build_parser()._actions for o in a.option_strings}
         used = set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", guide))
         # --check, --tasks and --fail-on-regression are also options of quantcheck card, which the output names.
-        self.assertLessEqual(used - {"--check", "--fail-on-regression", "--help", "--save"}, options)
+        # --version is an option of llama-server and --merge one of llama-gguf-split.
+        self.assertLessEqual(used - {"--check", "--fail-on-regression", "--help", "--save", "--merge", "--version"}, options)
         self.assertLessEqual(options - used - {"-h", "--tasks", "--pack", "--timeout", "--no-seed"}, set())
 
 

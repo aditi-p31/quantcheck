@@ -7,12 +7,14 @@ import io
 import json
 import os
 from pathlib import Path
+import platform
 import re
+import subprocess
 import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
-from llm_quantcheck import __version__, card, cli, doctor, endpoint, packs, signs
+from llm_quantcheck import __version__, card, cli, doctor, endpoint, packs, reasons, signs
 
 SCHEMA = "quantcheck.summary.v1"
 MAX_TOKENS = 96  # docs/cli.md, HTTP 500 for a repeated token: with 99 or less such an answer can still be scored
@@ -24,13 +26,19 @@ WRITTEN = "this task was written to find, whatever its answer was: "
 # --min-system-passed is a limit of quick and sweep. The text screen and the card know nothing of it.
 SYSTEM_GATE = "below_minimum_system"  # next to below_minimum and new_failure, which are gates of the text screen
 OURS = "a limit of quick and sweep, not of the text screen"
+NAMES_SHOWN = 20  # model names in one message
+VERSION_WAIT = 10  # seconds for llama-server --version
+AGAIN = "Run the same command again"  # how a line of quantcheck endpoint begins its advice
+SCREEN_HELP = "Run quantcheck text --help for the options."  # a hint for another command than ours
 
 
 class Stop(Exception):
     """A one-line reason. "code" is the exit code of the screen, or 2. "new" is what stderr does not have yet.
 
-    "change" is True if the same command cannot help, see endpoint.EndpointError. "said" is the reason code of the screen.
+    "change" is True if the same command cannot help, see endpoint.EndpointError. It can also be one of the words in
+    reasons.py. "said" is the reason code of the screen. "again" is that of endpoint.EndpointError.
     """
+    again = True
 
     def __init__(self, message, code=2, new=None, change=False, said=None):
         super().__init__(message)
@@ -55,6 +63,9 @@ def in_our_words(text, place):
     for old, new in (("a new name for --save-answers", "a new --out-dir"), ("a new name to --save-answers", "a new --out-dir"),
                      ("this name for --save-answers", "this --out-dir"), ("--save-answers", "--out-dir"), ("--url", place)):
         text = text.replace(old, new)
+    if place == "the target":  # a sweep has no option for the key and none for the model
+        text = text.replace("give the name of that variable with --key-env", "write key-env=NAME at the end of the target")
+        text = text.replace("the variable of --key-env", "the variable of key-env").replace("the target and --model", "the target")
     return text
 
 
@@ -71,7 +82,7 @@ class Suite:
         try:
             self.tasks = doctor.load(root, "text_checks").load_tasks(self.path)
         except ValueError as exc:
-            raise Stop("--tasks: %s." % exc) from None
+            raise Stop("--tasks: %s.%s %s" % (exc, reasons.allowed_fields(root, str(exc)), cli.TEXT_GUIDES[1])) from None
         self.pack = packs.find(self.sha256)
         self.about = packs.about()["packs"][self.pack] if self.pack else None
 
@@ -95,13 +106,19 @@ class Suite:
 
 
 class Tee(io.TextIOBase):
-    """Passes stderr on, in the words of our command, and keeps the lines."""
+    """Passes stderr on, in the words of our command, and keeps the lines.
 
-    def __init__(self, stream, place):
-        self.stream, self.place, self.kept = stream, place, []
+    "again" replaces the advice to run the same command again, if that alone would start a new run.
+    """
+
+    def __init__(self, stream, place, again=None):
+        self.stream, self.place, self.again, self.kept = stream, place, again or AGAIN, []
 
     def write(self, text):
-        text = in_our_words(text, self.place)
+        if text == SCREEN_HELP or (text == "\n" and self.kept[-1:] == [""]):
+            self.kept.append("" if text == SCREEN_HELP else "\n")
+            return len(text)
+        text = in_our_words(text, self.place).replace(AGAIN, self.again)
         self.kept.append(text)
         if self.stream is not None:
             self.stream.write(text)
@@ -116,9 +133,9 @@ class Tee(io.TextIOBase):
         return re.sub(r"^quantcheck[a-z ]*: ", "", lines[-1]) if lines else ""
 
 
-def run(work, place="--base-url"):
+def run(work, place="--base-url", again=None):
     """Run one of our commands. Returns (exit code, its result on stdout, the last reason on stderr)."""
-    out, err = io.StringIO(), Tee(sys.stderr, place)
+    out, err = io.StringIO(), Tee(sys.stderr, place, again)
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try:
             code = work()
@@ -131,17 +148,24 @@ def run(work, place="--base-url"):
     return code, found, err.reason()
 
 
-def server_record(root, installed, suite, target, answers, record, options, place):
-    """Ask one server through quantcheck endpoint. No limits are given here, so only a failed run is not 0."""
+def server_record(root, installed, suite, target, answers, record, options, place, again=None, about=None):
+    """Ask one server through quantcheck endpoint. No limits are given here, so only a failed run is not 0.
+
+    "about" is an environment for the .run.json file.
+    """
     args = ["--tasks=" + suite.path, "--url=" + target["url"], "--model=" + target["model"],
             "--save-answers=" + str(answers), "--save=" + str(record), "--max-tokens=%d" % options["max_tokens"],
             "--timeout=%s" % options["timeout"], "--max-tokens-field=" + options["max_tokens_field"]]
     args += ["--key-env=" + target["key_env"]] if target.get("key_env") else []
     args += ["--key-header=" + options["key_header"]] if target.get("key_env") and options["key_header"] else []
     args += [flag for flag in ("--no-seed", "--allow-http", "--strip-thinking") if options[flag[2:].replace("-", "_")]]
-    told = {}
-    done = run(lambda: endpoint.main(args, root, installed, told), place)
-    finish(record, *done, told.get("change", False))
+    told = {"environment": about} if about else {}
+    done = run(lambda: endpoint.main(args, root, installed, told), place, again)
+    try:
+        finish(record, *done, told.get("change", False))
+    except Stop as exc:
+        exc.again = told.get("again", True)
+        raise
 
 
 def file_record(suite, path, record, options):
@@ -157,8 +181,9 @@ def finish(record, code, found, reason, change=False):
         raise KeyboardInterrupt
     if code or found.get("status") != "measured" or not os.path.isfile(record):
         said = found.get("reason")
-        short = "the text screen stopped: %s." % said if said else ""
-        raise Stop(("%s %s" % (short, reason)).strip() or "no result", code or 2, short if reason else None, change)
+        short = "the text screen stopped: %s" % reasons.explain(said) if said else ""
+        raise Stop(("%s %s" % (short, reason)).strip() or "no result", code or 2, short if reason else None,
+                   change or (reasons.change(said) if said else False), said)
 
 
 def judge(root, suite, record, minimum=None, baseline=None):
@@ -196,7 +221,7 @@ def usable_baseline(root, suite, record, files):
         report, _ = judge(root, suite, record)
     except Stop as exc:
         if exc.said != "different_suite_or_grader":
-            raise Stop("--baseline: %s" % exc) from None
+            raise Stop("--baseline: %s" % explained(exc)) from None
         raise Stop("--baseline: this record is about another task file, another version of the pack or another grader (%s). "
                    "Ask the old build again with this version of quantcheck and these tasks, and use the new record."
                    % exc.said) from None
@@ -204,6 +229,11 @@ def usable_baseline(root, suite, record, files):
         raise Stop("--baseline: a record of a server and a record of a GGUF file cannot be compared.")
     if not report["passed"]:
         raise Stop("--baseline: no task passed in this record, so there is nothing to compare with.")
+
+
+def explained(exc):
+    """The text of a Stop, with the meaning of its reason code if it has one."""
+    return "%s. %s" % (exc, reasons.explain(exc.said)) if exc.said else str(exc)
 
 
 def rows_of(record):
@@ -253,10 +283,20 @@ def system_text(minimum, tasks):
     return "at least %d of %d tasks with a system message must pass (--min-system-passed, %s)" % (minimum, tasks, OURS)
 
 
-def limits_text(minimum, tasks, baseline=None):
+def allow(report, allowed):
+    """--max-newly-failed: take the gate of the text screen away if no more tasks newly failed than that."""
+    if allowed and report.get("newly_failed") is not None and report["newly_failed"] <= allowed:
+        report["gates_failed"] = [gate for gate in report["gates_failed"] if gate != "new_failure"]
+        report["status"] = "flagged" if report["gates_failed"] else "within_limits"
+    return report
+
+
+def limits_text(minimum, tasks, baseline=None, allowed=0):
     """The limits in words, for a heading. They are options of our command and in no record."""
     found = ["at least %d of %d tasks must pass" % (minimum, tasks)] if minimum is not None else []
-    found += ["no task may fail that passed in the baseline %s" % baseline.strip("()")] if baseline else []
+    found += ["%s may fail that passed in the baseline %s" % (
+        "at most %d task%s" % (allowed, "" if allowed == 1 else "s") if allowed else "no task", baseline.strip("()"))] \
+        if baseline else []
     return " and ".join(found) or "none"
 
 
@@ -276,6 +316,48 @@ def with_system_limit(row, minimum):
     if row["system_passed"] < minimum:
         row["gates_failed"] = [*row["gates_failed"], SYSTEM_GATE]
     row["result"] = "flagged" if row["gates_failed"] else "within_limits"
+
+
+def identity(kind, name, started, version):
+    """The line above a card. It says what was checked and when, which the card cannot say."""
+    return "%s: %s. %s with QuantCheck %s. This line is not part of the checked block." % (
+        "Model file" if kind == "file" else "Model asked for", shown(name) or card.NO_NAME,
+        "Run started %s" % started if started else "The start of the run was not saved. Made",
+        version or "of an unknown version")
+
+
+def environment(root=None, llama_bin=None, files=False):
+    """What a methods section needs. No host name and no user name. The version line is what the program said."""
+    found = {"python": platform.python_version(), "system": platform.system(), "release": platform.release(),
+             "machine": platform.machine()}
+    if files:
+        found["llama_server"] = llama_version(doctor.load(root, "compare_fp16").find_binary("llama-server", llama_bin))
+    return found
+
+
+def llama_version(program):
+    """The first line that llama-server --version prints, or why it is left out."""
+    def left_out(why):
+        return {"version_reported": None, "left_out": why}
+
+    if not program:
+        return left_out("llama-server is not found")
+    try:
+        done = subprocess.run([program, "--version"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, timeout=VERSION_WAIT)
+    except subprocess.TimeoutExpired:
+        return left_out("no answer within %d seconds" % VERSION_WAIT)
+    except OSError as exc:
+        return left_out("it cannot be started (%s)" % (exc.strerror or type(exc).__name__))
+    if done.returncode:
+        return left_out("--version ended with exit code %d" % done.returncode)
+    line = plain(next((x for x in done.stdout.decode("utf-8", "replace").splitlines() if x.strip()), ""))[:200]
+    if not line:
+        return left_out("--version printed nothing")
+    # A script in place of the program could print a folder or the name of this machine.
+    if re.search(r"[/\\~]", line) or not line.isprintable() or (platform.node() and platform.node().lower() in line.lower()):
+        return left_out("the line can hold a folder or the name of this machine")
+    return {"version_reported": line, "note": "said by the program, not verified"}
 
 
 def all_system_failed(row):
@@ -302,12 +384,14 @@ def is_ours(path, digests):
     return os.path.isfile(path) and not os.path.islink(path) and card.sha256(Path(path).read_bytes()) in digests
 
 
-def summary(command, suite, minimum, baseline, targets, code, include, system=None):
+def summary(command, suite, minimum, baseline, targets, code, include, system=None, allowed=0, times=(None, None)):
     """The object for --json. Each target has the keys of row() and its failures."""
     limits = {"minimum_passed": minimum, "baseline": baseline, "fail_on_regression": baseline is not None}
+    limits.update({"max_newly_failed": allowed} if baseline is not None else {})
     limits.update({} if system is None else {"minimum_system_passed": system})
     return {"schema": SCHEMA, "command": command, "tool": "QuantCheck", "tool_version": __version__,
             "pack": suite.pack, "pack_version": suite.version, "tasks_sha256": suite.sha256,
+            "started_utc": times[0], "finished_utc": times[1],
             "limits": limits, "includes_answers": include, "exit_code": code, "targets": targets}
 
 
@@ -331,6 +415,10 @@ def junit(suite, targets, include):
             for name in ("minimum_system_passed", "system_passed", "system_tasks"):
                 if target[name] is not None:
                     ET.SubElement(known, "property", name="quantcheck." + name, value=str(target[name]))
+        if target.get("reason_code"):
+            known = part.find("properties")
+            known = ET.SubElement(part, "properties") if known is None else known
+            ET.SubElement(known, "property", name="quantcheck.reason_code", value=target["reason_code"])
         if target["state"] != "answered":
             case = ET.SubElement(part, "testcase", classname=target["label"], name="target")
             ET.SubElement(case, "error", type=target["state"], message=clean(target["reason"]))
@@ -366,13 +454,14 @@ def write(path, data):
         stream.write(data)
 
 
-def results(args, command, suite, minimum, baseline, targets, code):
+def results(args, command, suite, minimum, baseline, targets, code, times=(None, None)):
     """The bytes for --junit and --json by their paths."""
-    found = {}
+    found, targets = {}, [dict(target, reason_code=reasons.code_in(target["reason"])) for target in targets]
     if args.junit:
         found[args.junit] = junit(suite, targets, args.include_answers) + b"\n"
     if args.json:
-        data = summary(command, suite, minimum, baseline, targets, code, args.include_answers, args.min_system_passed)
+        data = summary(command, suite, minimum, baseline, targets, code, args.include_answers, args.min_system_passed,
+                       args.max_newly_failed or 0, times)
         found[args.json] = (json.dumps(data, indent=2) + "\n").encode("ascii")
     return found
 
@@ -397,7 +486,20 @@ class Parser(endpoint.Parser):
         self.exit(2)
 
 
+def whole(text):
+    """A whole number from 0. The name is for Parser.error."""
+    value = int(text)
+    if not 0 <= value < 10**6:
+        raise ValueError
+    return value
+
+
+whole.__name__ = "whole number"
+
+
 def add_options(parser):
+    parser.add_argument("--max-newly-failed", type=whole, metavar="N",
+                        help="with --baseline: flag a run only if more than N tasks newly failed (default 0). This is " + OURS)
     parser.add_argument("--min-system-passed", type=endpoint.positive(int), metavar="N",
                         help="flag a run in which fewer than N of the tasks with a system message pass (default: off). "
                              "This is " + OURS)
@@ -427,6 +529,14 @@ def check_minimum(value, suite):
         raise Stop("--min-passed must be from 1 to %d, the number of tasks." % len(suite.tasks))
 
 
+def check_allowed(value, baseline, suite):
+    if value is not None and baseline is None:
+        raise Stop("--max-newly-failed needs --baseline, because nothing can newly fail without one.")
+    if value is not None and value >= len(suite.tasks):
+        raise Stop("--max-newly-failed must be from 0 to %d, because a larger number can never flag a run of %d tasks."
+                   % (len(suite.tasks) - 1, len(suite.tasks)))
+
+
 def check_system_minimum(value, suite):
     if value is None:
         return
@@ -445,6 +555,13 @@ def listed_models(server):
     if server.leaks(names):
         raise Stop("the model list of the server repeats the key, so it is not shown.")
     return names
+
+
+def names(models, private=False):
+    """Model names for a message. "private" is for a text that is saved: a name that is a path loses its folders."""
+    more = len(models) - NAMES_SHOWN
+    found = [(shown(m) or card.NO_NAME) if private else ascii(m)[1:-1] for m in models[:NAMES_SHOWN]]
+    return ", ".join(found) + (" and %d more" % more if more > 0 else "")
 
 
 def is_listed(model, names):

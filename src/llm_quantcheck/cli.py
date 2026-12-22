@@ -127,7 +127,8 @@ DEMO_NOTES = {
     "text": (
         "Expected result: flagged. Two made-up builds each pass 2 of 3 tasks, but the new one fails a task",
         "that used to pass. The demo exits 0. A real check with --fail-on-regression would exit 1 here.",
-        "Next: quantcheck doctor, or quantcheck text --help to check your own answers."),
+        "Next: quantcheck doctor, or quantcheck text --help to check your own answers. For a model on a running server: "
+        "quantcheck quick --list"),
     "code": (
         "Expected result: review_required. The saved record of one archived q2_K build was checked offline.",
         "The build passed 0 of 15 tasks. The demo exits 0. quantcheck verify DIR --fail-on-flag would exit 3 here.",

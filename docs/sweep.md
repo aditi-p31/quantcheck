@@ -49,7 +49,20 @@ Asked with: at most 96 tokens for one answer, a fixed seed, at most 300 s for on
 | q2-k | demo:q2_k | demo:q2_k | 6 of 22 | 16 | flagged | empty_answer:4 excludes:11 max_words:6 truncated:6 | 0.1 |
 ```
 
-After it come two more tables. One has the [signs](packs.md#signs) in the answers, such as empty or identical answers. The other
+After it comes one line for each target with failed tasks:
+
+```markdown
+Failed tasks:
+
+- q4-k-m failed: birds-left. Newly failed: birds-left.
+- q4-0 failed: birds-left. Newly failed: birds-left.
+- q3-k-m failed: copy-count, birds-left, copy-code. Newly failed: copy-count, birds-left, copy-code.
+- q2-k failed: fruit-color, next-day, count-to-five, say-marble, snow-color-es, black-opposite, france-capital, home-planet, pick-fruit, own-name, shop-address, last-word, weekdays, copy-count, birds-left, copy-list. Newly failed: fruit-color, next-day, count-to-five, say-marble, snow-color-es, black-opposite, france-capital, home-planet, pick-fruit, own-name, shop-address, last-word, weekdays, copy-count, birds-left, copy-list.
+```
+
+A task of a pack has its name there. A task of your own file has a number, such as `task_003`, because its name can be private.
+
+Then come two more tables. One has the [signs](packs.md#signs) in the answers, such as empty or identical answers. The other
 has the digests. The last lines were:
 
 ```text
@@ -99,6 +112,9 @@ The sweep keeps a copy of a stored record as `baseline.private.json`, so `--chec
 `(record)` as the baseline, with its SHA-256. The record does not say which model or which settings gave its answers. Keep the
 folder of the earlier run if you need to know.
 
+- `--max-newly-failed N`: with `--baseline`, a target is flagged only if more than N tasks newly failed. Without it N is 0. The
+  heading of the result column, `index.json` and the JSON file name the limit. It belongs to `quick` and `sweep`. The cards then
+  say that they have no limit for newly failed tasks.
 - `--min-system-passed N`: a target is flagged if fewer than N of the tasks with a system message passed. This limit belongs
   to `quick` and `sweep` and not to `quantcheck text`. The [quick guide](quick.md#limits-and-exit-codes) says which exit code
   comes from which limit. If it is off and all these tasks failed for a target, a note names the target.
@@ -118,7 +134,7 @@ result.
 | 4 | the sweep is incomplete: a target gave no answers or could not be compared. Others can be flagged too |
 | 130 | stopped with Ctrl-C |
 
-0, 1 and 2 mean the same as in `quantcheck text`, except that `--min-system-passed` can also give 1. 3 is not used, because there it means that `llama-server` failed.
+0, 1 and 2 mean the same as in `quantcheck text`, except that `--min-system-passed` can also give 1 and `--max-newly-failed` can give 0 where `quantcheck text` gives 1. 3 is not used, because there it means that `llama-server` failed.
 
 ## Stop and go on
 
@@ -137,7 +153,18 @@ gives no answers then, its row has no counts, its older record and the seconds o
 `--force` uses it again.
 
 Sometimes the same command does not help, for example if an answer needs a larger `--max-tokens`, or if the server wants
-`--max-tokens-field` or `--no-seed`. The last line then names the target. Follow its reason, with a new `--out-dir`.
+`--max-tokens-field` or `--no-seed`. The last line names each target without a full result and says which case it is:
+
+| The last line says | When |
+|---|---|
+| run the same command again | the server did not answer, a reply was cut, or the run was stopped |
+| first remove the cause, then the same command goes on | a GGUF file is damaged or did not load, `llama-server` is missing, a download failed, a file cannot be written, or the server refused the key or the request |
+| correct the target, with another label or a new `--out-dir` | the server does not list the model, the address has no such page, or a GGUF file has no chat template or is one part of a split model |
+| follow the reason with a new `--out-dir` | an option of the whole sweep has to change |
+| use another `--baseline` | the target answered and cannot be compared |
+
+If the reason has a code of the text screen, the [table in the quick guide](quick.md#if-there-is-no-result) says what the code
+means and what to do. A failed load alone does not show that a file is broken.
 
 Nothing here notices that a server now has another file under the same model name, or that a local GGUF file was changed.
 Use `--force` or a new folder after you change a build.
@@ -154,15 +181,20 @@ If one server holds all of them, it loads and unloads the models itself.
 |---|---|
 | `records/LABEL.private.json` | the record of `quantcheck text --save`, with all answers |
 | `answers/LABEL.private.jsonl` and its `.run.json` | the answers and what the server says about itself. Only for a server |
-| `cards/LABEL.md` | the [card](card.md) of this target |
+| `cards/LABEL.md` | one line with the model or file name, the start of its run and the version, and below it the [card](card.md) of this target |
 | `table.csv`, `table.jsonl`, `table.md` | the table in three forms |
 | `tasks.jsonl` | a copy of the task file |
 | `baseline.private.json` | a copy of the stored record. Only with `--baseline RECORD` |
-| `index.json` | the version, the options, the targets, the times in UTC, the SHA-256 of every other file in the folder and of the `--junit` and `--json` files |
+| `index.json` | the version, `environment`, the options, the targets, the times in UTC, the SHA-256 of every other file in the folder and of the `--junit` and `--json` files |
 | `unfinished/` | answers of a target that stopped in the middle. Only there if one did |
 
 `index.json` is written by `quantcheck sweep`. It is not a part of the records, and `quantcheck text` does not read it. An
 empty file `.lock` keeps a second sweep out.
+
+`environment` has the version of Python, the name and release of the system and the type of the machine, for the last start and
+for each start under `runs`. If a target is a GGUF file, it also has the first line that `llama-server` prints about its version, as the program
+said it, or `left_out` with the reason why it is missing. A GGUF target has `started_utc` and `tool_version` of its own run. For a
+server these two are in its `.run.json` file. No host name and no user name is saved.
 
 The CSV and the JSONL file have one row for each target and these columns:
 
@@ -222,7 +254,7 @@ It cannot find everything:
 - The limits, the seconds, the timeout, the start of the first run, the end of the last run and the targets without a result
   are in `index.json` and in the table, but in no record. A change in one of the two is named. The same change in both is
   not, if the digests in `index.json` are made again too.
-- These are only in `index.json`, so a change there is not named: the times and versions of earlier starts, which start made
+- These are only in `index.json`, so a change there is not named: the `environment` of a start if it is changed in both places, the times and versions of earlier starts, which start made
   a target, the start of the last run if there were several, the digests of the `--junit` and `--json` files, and
   `target_sha256` of a local GGUF file.
 - In a `.run.json` file these are not compared with anything but the digest in `index.json`: `started_utc`, `finished_utc`,
@@ -240,6 +272,9 @@ version 3.7.0.dev0 are such a case. Their version number is the same, so the lin
 quantcheck sweep: table.csv does not have the columns that this version of quantcheck writes, so nothing was compared. The sweep was made with quantcheck '3.7.0.dev0' and this is 3.7.0.dev0, so an earlier copy with the same version number made it, or table.csv was changed. Check the folder with the version that made it, or make the sweep again in a new --out-dir
 ```
 
+A folder from before `environment` was added is compared as it was written then, without the lines for failed tasks and without
+the line above each card.
+
 A newer quantcheck can have a newer version of the pack. The folder has its own copy of the tasks, so the check still works.
 The name and version of the pack and the column `failed_tasks_written_to_find` cannot be compared then, and the last line
 says so.
@@ -252,7 +287,8 @@ A reader needs the whole folder for the check. Look at it first:
 - `index.json` holds the addresses and model names of the targets. For a local GGUF file it holds only the file name.
 - The labels and model names are in the table.
 
-To cite the table, give the SHA-256 of `index.json`. It fixes every other file in the folder.
+To cite the table, give the SHA-256 of `index.json`. It fixes every other file in the folder. To cite the tool, see
+[Cite](pypi.md#cite).
 
 ## Result files for CI
 
@@ -264,7 +300,8 @@ folder must exist. Only a sweep that is continued replaces its own files. For `s
   failed rules. A failed task is a `failure` only if it is part of the reason for a flagged result. If it is inside the limits, or if there are no
   limits, it is `skipped`. A target without a full result has an `error`.
 - **JSON.** One object with the schema name `quantcheck.summary.v1`: the limits, the exit code, and for each target the
-  counts, the result, the signs and the failed tasks. `written_to_find` in a failed task is what the task was made for. For `sweep` each target also has the columns of the table.
+  counts, the result, the signs and the failed tasks. `started_utc` and `finished_utc` are the times of the run. If there is a baseline,
+  `limits` has `max_newly_failed`. `reason_code` of a target is the code of the text screen, or null. `written_to_find` in a failed task is what the task was made for. For `sweep` each target also has the columns of the table.
 
 With `--min-system-passed` the JSON file has `minimum_system_passed` under `limits` and for each target, and `system_passed` for
 each target. The JUnit file has them as properties of each test suite, with the prefix `quantcheck.`. If a target is below this
@@ -275,7 +312,24 @@ Both files have no prompts and no answers. A task of a pack has its name there. 
 as `task_003`, because its ID can be private. `--include-answers` adds the prompt and the answer of each failed task to both files.
 Labels, model names and reasons are always there.
 
+A target without a full result has its reason in both files. If the text screen gave a code, the JUnit file has it as the property
+`quantcheck.reason_code`.
+
 [The action guide](action.md#quick-or-sweep-in-a-workflow-of-your-own) has an example for a workflow.
+[The CI guide](ci.md) has one for GitLab CI and one for Jenkins.
+
+## Ask one build several times
+
+Each target is asked once. For a study of stability, list one build on several lines with different labels:
+
+```console
+q4-a=http://127.0.0.1:18080/v1 demo:q4_k_m
+q4-b=http://127.0.0.1:18080/v1 demo:q4_k_m
+```
+
+The table then has one row for each. This shows if the same server gives the same count again with the same settings. It does not
+show how the result changes with another seed or temperature, or after a restart of the server. Equal rows do not prove that
+the next run is equal.
 
 ## What a sweep does not show
 
@@ -312,7 +366,10 @@ With GGUF files and `llama-server` of llama.cpp b10434, with `--baseline` and th
 - 1.5b: Q4_K_M 22, Q3_K_M 21, Q3_K_S 21 and Q2_K 21 of 22, exit 1.
 - 0.5b: Q4_K_M 19, Q3_K_M 18 and Q2_K 18 of 22, exit 1.
 
-Each lower level was flagged for one newly failed task. All seven files were within the limit of 17, so the count does not tell a
+Each lower level was flagged for one newly failed task. A second sweep over the 1.5b files Q4_K_M, Q3_K_M and Q2_K gave the
+same counts and named the failed task of each lower level in the new lines. With `--max-newly-failed 1` both lower levels were
+within the limits and the exit code was 0, on the same folder from the saved records and in a new folder. The `environment`
+facts were in `index.json`. All seven files were within the limit of 17, so the count does not tell a
 lower level from the Q4_K_M file. The lower levels were made with `llama-quantize` from the Q4_K_M file and not from the
 full-precision file. Such a file is worse than one of the same level made from full precision, so it is a harder case for the model
 and an easier one for the pack.
@@ -326,6 +383,9 @@ Not run on a real model or a real server:
 - a hosted server, and any server other than Ollama 0.40.25 and `llama-server` b10434.
 - `--strip-thinking`, `--key-header` and `--max-tokens-field` with `sweep`, and `--junit` and `--json` with GGUF targets.
 - more than five targets in one sweep with version 2. With version 1 it was six.
+- a GGUF target that does not load. The look at the file before the run and the messages for the reason codes were run with
+  `quick` only.
+- one build on several lines.
 - anything on Linux or Windows, and a Python other than 3.9.6.
 
 The tests ran on macOS on 2026-12-22 with Python 3.9.6 and 3.12.13.

@@ -26,6 +26,7 @@ This is the output for a stand-in that gives broken answers. The command was
 `quantcheck quick --base-url http://127.0.0.1:18080/v1 --model demo:q2_k --out-dir second`:
 
 ```text
+Model asked for: demo:q2_k. Run started 2026-12-22T15:38:20Z with QuantCheck 3.7.0.dev0. This line is not part of the checked block.
 Measured: 6 of 22 tasks passed (pack smoke version 2).
 
 Failed tasks:
@@ -45,6 +46,8 @@ Failed tasks:
   copy-count       failed rules: truncated, max_words
   birds-left       failed rules: empty_answer
   copy-list        failed rules: empty_answer
+
+To see the prompts and the answers, add --show-answers and a new --out-dir. truncated: the answer hit the token limit. empty_answer: the answer has no text. excludes: an unwanted text is there. max_words: the answer has too many words.
 
 What the answers show, read by quick and not by the grader:
   4 of 22 answers: empty or only white space
@@ -104,6 +107,7 @@ It is about the answers of this server now. The model file behind it was not che
 The exit code was 1. For a stand-in with the right answers the output begins like this, and the exit code was 0:
 
 ```text
+Model asked for: demo:q8_0. Run started 2026-12-22T15:38:21Z with QuantCheck 3.7.0.dev0. This line is not part of the checked block.
 Measured: 22 of 22 tasks passed (pack smoke version 2).
 
 What the answers show, read by quick and not by the grader:
@@ -119,15 +123,18 @@ Two builds of one family are too few to call this limit settled.
 
 The order is always the same:
 
-1. The measured count.
-2. The failed tasks, with the names of the failed rules. `--show-answers` adds the prompt and the answer of each failed
-   task, and what the task was written to find, whatever its answer was.
-3. What the answers show: how many are empty, at the token limit, without a finish reason, identical, repeating, with chat format markers or with a
+1. The model name as you gave it, or the file name, the start of the run in UTC and the version of QuantCheck. The same line is
+   above the card in `card.md`. It is not a part of the block that `quantcheck card --check` reads.
+2. The measured count.
+3. The failed tasks, with the names of the failed rules. `--show-answers` adds the prompt and the answer of each failed
+   task, and what the task was written to find, whatever its answer was. Without it one line names this option and says what
+   the rule names mean.
+4. What the answers show: how many are empty, at the token limit, without a finish reason, identical, repeating, with chat format markers or with a
    thinking block, and how many tasks with a system message failed. If there is none of these, one line says so.
    [The packs guide](packs.md#signs) defines each sign. No sign changes the result.
-4. The limits of this run and the result with them.
-5. The [card](card.md), a short text that you can publish.
-6. The files, the command that checks the card, what you can run next, and what this run does not show.
+5. The limits of this run and the result with them.
+6. The [card](card.md), a short text that you can publish.
+7. The files, the command that checks the card, what you can run next, and what this run does not show.
 
 Progress lines and problems go to stderr.
 
@@ -145,6 +152,10 @@ exit code is 0.
 task fails that passed there. The record must be about the same version of the pack. If it is not, the command says so before
 it asks anything. Then ask the old build again. With `--baseline` the limit of the pack is not used. Add `--min-passed` if you want both. A
 record of a server and a record of a GGUF file cannot be compared.
+
+`--max-newly-failed N` goes with `--baseline`. The run is then flagged only if more than N tasks newly failed. Without it N is 0. It
+is for a team that accepts a small loss: in our real runs each lower quantization level was flagged for one newly failed task
+of 22. A small number of newly failed tasks can still be the ones that matter to you, so read their names.
 
 `--min-system-passed N` flags the run if fewer than N of the tasks with a system message passed. The pack `smoke` has 3 of
 them. In a real run on 2026-12-22 a dropped system message failed these three and no other task, so 19 of 22 passed and the
@@ -164,6 +175,8 @@ It is off unless you give it. The [packs guide](packs.md#pack-smoke) says why. I
 - `--min-system-passed` is a limit of this package. The text screen, the record and the card know nothing of it. `quick` and
   `sweep` count the tasks themselves, and the name of the gate is `below_minimum_system`. It can turn exit 0 into 1. It never
   turns another code into 0.
+- `--max-newly-failed` is a limit of this package too. If N is not 0 and no more than N tasks newly failed, `quick` and `sweep` leave
+  out the gate `new_failure`. So it can turn exit 1 into 0. The card then says that it has no limit for newly failed tasks.
 
 | Exit | Meaning |
 |---|---|
@@ -173,7 +186,7 @@ It is off unless you give it. The [packs guide](packs.md#pack-smoke) says why. I
 | 3 | `llama-server` failed, only with `--gguf` |
 | 130 | stopped with Ctrl-C |
 
-Without `--min-system-passed` these are the codes of `quantcheck text`.
+Without `--min-system-passed` and `--max-newly-failed` these are the codes of `quantcheck text`.
 
 ## Which server is used
 
@@ -219,6 +232,34 @@ program is on `PATH`. If it is missing, one line says so and what to do. The sec
 [command guide](cli.md#files-on-the-hugging-face-hub) describes. The record then has the SHA-256 of the model file. A
 record of a server has none.
 
+The file needs a chat template inside. A base model often has none. Then serve it with a template of your own and use
+`--base-url`. Before the program starts, `quick` looks at the file. It says if the file is missing, empty, a Git LFS pointer,
+not a GGUF file, or ends inside its own header, and exits 2. One line on stderr says that the run starts. Nothing more is printed
+until all answers are there.
+
+## If there is no result
+
+The last line says why. A reason of the text screen has a code at its end. These can come up:
+
+| Code | Meaning | What to do |
+|---|---|---|
+| `check_inputs_or_output` | a file could not be read or written, or `llama-server` could not be started or gave a reply in an unknown form | check the disk and the file, and that `llama-server` runs on this machine |
+| `server_failure` | `llama-server` ended or did not get ready with this file, or failed during the run | start `llama-server -m FILE` by hand and read its last lines |
+| `missing_chat_template` | the file has no chat template, which can be normal for a base model | serve the model with a template of your own and use its address |
+| `expected_single_gguf` | one part of a split model, or no tensors | join the parts with `llama-gguf-split --merge`, or serve the model |
+| `missing_tokenizer` | the file has no tokenizer that can be read | use a file with a complete tokenizer |
+| `missing_llama_server` | `llama-server` is not found | install llama.cpp, or name its folder with `--llama-bin` |
+| `served_template_changed` | `llama-server` used another chat template than the one in the file | unset variables such as `LLAMA_ARG_CHAT_TEMPLATE` |
+| `runtime_or_model_changed` | the file or the program changed during the run | run it again when nothing writes to them |
+| `insufficient_context` | a prompt and its answer do not fit into the context | a smaller `--max-tokens` or shorter tasks |
+| `different_suite_or_grader` | a record is about other tasks, another version of the pack or another grader | ask the old build again |
+| `incompatible_live_inputs` | two GGUF files have another chat template or tokenizer, or another `llama-server` or `--max-tokens` was used | use a baseline that was made with the same ones |
+| `incompatible_sources` | a record of a server and one of a GGUF file cannot be compared | use a baseline of the same kind |
+| `no_passing_baseline_tasks` | no task passed in the baseline | use another baseline |
+
+If a file did not load and is shorter than the tensors in its header need, the reason says so. A failed load alone does not
+show that a file is broken. Other codes are explained in the message itself.
+
 ## Files
 
 The run writes a new folder, `quantcheck-quick-TIME` or the one from `--out-dir`:
@@ -226,11 +267,27 @@ The run writes a new folder, `quantcheck-quick-TIME` or the one from `--out-dir`
 | File | Content |
 |---|---|
 | `record.private.json` | the record of `quantcheck text --save`, with all answers |
-| `card.md` | the card |
+| `card.md` | one line with the model or file name, the start and the version, and below it the card |
 | `answers.jsonl`, `answers.jsonl.run.json` | the answers and what the server says about itself. Only for a server |
+| `run.json` | only for a GGUF file: the same kind of facts about the run |
+| `result_files.json` | only while a run is stopped: the SHA-256 of the `--junit` and `--json` files that it wrote |
 
-If a run stops, the last lines say if it can go on. Then give the same command with `--out-dir` and the folder, and with new
-names for `--junit` and `--json` if you use them.
+Which fact is where:
+
+| Fact | Server | GGUF file |
+|---|---|---|
+| start and end in UTC, version of QuantCheck | `answers.jsonl.run.json` | `run.json` |
+| model | the name you asked for and the one in the replies, in `answers.jsonl.run.json` | the file name without folders in `run.json`, the SHA-256 in the record |
+| `environment`: version of Python, name and release of the system, type of the machine | `answers.jsonl.run.json` | `run.json` |
+| version of the runtime | what the server reports, in `answers.jsonl.run.json` | the first line of `llama-server --version` under `environment`, as the program said it. If it is left out, `left_out` says why |
+
+No host name and no user name is saved.
+
+If a run stops, the last lines say if it can go on, and with which command. If a cause has to be removed first, or if the same
+reply can come back, they say that too. With `--out-dir` it is the same command, also with the
+same `--junit` and `--json`. `quick` replaces such a file only if the stopped run of this folder wrote it and nobody changed it
+since. Without `--out-dir` add the folder that the line names. If no answer was saved, give new names for `--junit` and
+`--json`, or delete the old files.
 
 For CI, `--junit FILE` and `--json FILE` write result files. They have no prompts and no answers unless you add
 `--include-answers`. The [sweep guide](sweep.md#result-files-for-ci) describes both. If the server does not list the model
@@ -344,13 +401,20 @@ model was qwen2.5-coder instruct Q4_K_M in two sizes.
 
 `--list` was run too. [The packs guide](packs.md#real-runs) has all runs, also those of version 1, and their limits.
 
+The look at a model file before the run was run once on the same day, with `llama-server` of llama.cpp b10434. A Git LFS
+pointer, an empty file, a missing file and a file cut inside its header were named before any server started, with exit code 2.
+A copy of the 0.5b file cut after its header was named after the server failed to load it, with exit code 3. For the unchanged
+0.5b file, `run.json` with the `environment` facts was written, and the check command that `quick` prints gave "equal".
+
 Not run on a real model or a real server:
 
 - another model family, and a model that reasons first.
 - a file from the Hugging Face Hub (`hf:`), and any lower quantization level. `sweep` was run on levels made from the Q4_K_M
   file, see the packs guide.
 - a hosted server, and any server other than the two in the table.
-- `--baseline` and `--key-header`, and `--strip-thinking` on a model that sends a thinking block.
+- `--baseline`, `--max-newly-failed` and `--key-header`, and `--strip-thinking` on a model that sends a thinking block.
+- a file with an unknown GGUF version, a file without a chat template and a split GGUF file. The messages for the reason codes
+  other than `server_failure`. A stopped run that is continued.
 - anything on Linux or Windows, and a Python other than 3.9.6.
 
 The tests ran on macOS on 2026-12-22 with Python 3.9.6 and 3.12.13.

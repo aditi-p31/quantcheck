@@ -76,7 +76,8 @@ class EndpointError(Exception):
     """A one-line reason why the run stopped.
 
     "again" is False if the same command cannot continue it, and None if the same reply is likely to come back. "change" is
-    True if the same command cannot help before an option changes or the answers get a new name. quantcheck sweep reads it.
+    True if the same command cannot help before an option changes or the answers get a new name. "cause" and "target" are
+    explained in reasons.py. quick and sweep read it.
     """
 
     def __init__(self, message, again=True, change=False):
@@ -322,10 +323,10 @@ class Server:
         if exc.code in (401, 403):
             return EndpointError("the endpoint refused the key in the variable of --key-env (HTTP %d)." % exc.code
                                  if self.key else "the endpoint asks for a key (HTTP %d). Put it in an environment "
-                                 "variable and give the name of that variable with --key-env." % exc.code)
+                                 "variable and give the name of that variable with --key-env." % exc.code, change="cause")
         if exc.code == 404:
             return EndpointError("the endpoint has no such page or model (HTTP 404). Check --url and --model. "
-                                 "/v1 is added to an address that does not end in a version.")
+                                 "/v1 is added to an address that does not end in a version.", change="target")
         body = exc.start
         named = [w for w in ("max_tokens", "temperature", "seed", "system", "context") if re.search(r"\b%s\b" % w, body)]
         return EndpointError("the endpoint refused the request (HTTP %d).%s%s%s" % (
@@ -333,7 +334,7 @@ class Server:
             " Without a seed: --no-seed." if "seed" in named else "",
             " It asks for max_completion_tokens: --max-tokens-field max_completion_tokens."
             if "max_completion_tokens" in body else ""), change=bool({"seed", "max_tokens"} & set(named))
-            or "max_completion_tokens" in body)
+            or "max_completion_tokens" in body or "cause")
 
     def page(self, path):
         """A JSON page of the server as an object, or {} if it has no such page. HTTP 429 and 503 are tried again."""
@@ -394,7 +395,8 @@ class Server:
                              remote_host=first.get("remote_host"))
         clean = {k: text_or_none(v) for k, v in found.items() if text_or_none(v) is not None}
         if self.leaks(clean):
-            raise EndpointError("a page of the endpoint repeats the key, so nothing from it was saved.", again=False)
+            raise EndpointError("a page of the endpoint repeats the key, so nothing from it was saved.", again=False,
+                                change="cause")
         return clean
 
     def leaks(self, value):
@@ -557,6 +559,7 @@ class Run:
         self.stream, self.done, self.late = None, False, {}
         self.first, self.seen = {}, {}  # facts at the start of this run, and facts that only a continued run got to see
         self.unconfirmed = False  # True while a fact that an earlier run read is missing
+        self.environment = None  # only from quick
 
     def identity(self, row):
         return row["model"], row.get("system_fingerprint")
@@ -818,6 +821,8 @@ class Run:
                   "continued": self.resumed}
         if self.settings.get("strip_thinking"):
             record["thinking_removed"] = thinking_counts(self.rows.values())
+        if self.environment:
+            record["environment"] = self.environment
         unexplained = self.unexplained()
         if unexplained:
             record["answers_without_finish_reason"] = {"count": len(unexplained), "scored_as": SCORED_AS,
@@ -866,7 +871,7 @@ class Parser(argparse.ArgumentParser):
             message = "unknown arguments " + " ".join(re.findall(r"(?<!\S)--[a-z-]+", message))
         if "invalid choice" in message:
             message = re.sub(r"(?s)argument (\S+): invalid choice: .*", r"\1 has a value that it does not take", message)
-        wrong = re.match(r"argument (-[a-z/-]+): (?:invalid (positive [a-z ]*number) value|ignored )", message)
+        wrong = re.match(r"argument (-[a-z/-]+): (?:invalid ([a-z ]*number) value|ignored )", message)
         if wrong:  # argparse goes on with the value
             message = "%s %s" % (wrong.group(1), "needs a %s below 1000000" % wrong.group(2) if wrong.group(2)
                                  else "takes no value")
@@ -992,6 +997,7 @@ def collect(args, root, installed, state):
     settings.update({"strip_thinking": True} if args.strip_thinking else {})
     settings.update({"max_tokens_field": args.max_tokens_field} if args.max_tokens_field != TOKEN_FIELDS[0] else {})
     run = state["run"] = Run(args.save_answers, scripts, tasks, settings)
+    run.environment = state.get("environment")
     run.load()
 
     def check_name(row):
@@ -1113,11 +1119,13 @@ def missing_text(reply, payload):
 
 
 def main(argv, root, installed, told=None):
-    """"told" is a dict for quick and sweep. It gets the "change" of an EndpointError."""
+    """"told" is a dict for quick and sweep. It gets "change" and "again" of an EndpointError, and can hold an
+    "environment".
+    """
     args = build_parser().parse_args(argv)
     if root is None:
         return cli.fail("the bundled scripts are missing. Reinstall the package.")
-    state = {}
+    state = {"environment": (told or {}).get("environment")}
 
     def saved():
         run = state.get("run")
@@ -1129,11 +1137,15 @@ def main(argv, root, installed, told=None):
         collect(args, root, installed, state)
     except EndpointError as exc:
         if told is not None:
-            told["change"] = exc.change
-        again = " Run the same command again to continue." if exc.again and saved() else ""
+            told.update(change=exc.change, again=exc.again)
+        # quick and sweep say themselves how to go on if a repeat alone does not help.
+        repeat = exc.again and not (told and exc.change)
+        again = " Run the same command again to continue." if repeat and saved() else ""
         note("quantcheck endpoint: %s%s" % (exc, "" if exc.again is False else saved() + again))
         return 2
     except OSError as exc:
+        if told is not None:
+            told["change"] = "cause"
         note("quantcheck endpoint: cannot read or write a file (%s).%s" % (exc.strerror or type(exc).__name__, saved()))
         return 2
     except KeyboardInterrupt:

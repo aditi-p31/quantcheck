@@ -1,15 +1,31 @@
 # The quantcheck command
 
-Install with `pip install llm-quantcheck`. The command is `quantcheck`. The longer name
+## Install
+
+Install with `python3 -m pip install llm-quantcheck`. The command is `quantcheck`. The longer name
 `llm-quantcheck` runs the same program. Python 3.9 or newer is needed and nothing else.
-Before the first release on PyPI, install from a checkout of the repository: run
-`python3 -m pip install .` in a virtual environment.
+If the command `quantcheck` is not found, run `python3 -m llm_quantcheck` in its place.
+
+Before the first release on PyPI, install from a checkout of the repository, on macOS or Linux like this:
+
+```sh
+git clone https://github.com/aditi-p31/quantcheck && cd quantcheck
+python3 -m venv .venv
+.venv/bin/python -m pip install .
+.venv/bin/quantcheck demo
+```
+
+An install from a checkout downloads the build tool hatchling. For a machine without network, run
+`python3 -m pip wheel --no-deps -w dist .` in a checkout elsewhere, copy the file from `dist`, and install it there with
+`python3 -m pip install --no-index FILE.whl`.
 
 The package name is `llm-quantcheck`. The PyPI package named `quantcheck` is a different project.
 If both are installed, use the `llm-quantcheck` command to be sure you run this one.
 
 Start with `quantcheck demo`, then `quantcheck doctor`. The doctor lists what is ready on
-your machine and one fix for each missing part. It contacts only a local Ollama server.
+your machine, what each sub-command needs, and one fix for each missing part. It contacts only a local Ollama server and the
+[ports on 127.0.0.1 that `quick` tries](quick.md#which-server-is-used). `quantcheck quick --list` shows the models of a
+running server.
 
 ## Sub-commands
 
@@ -50,7 +66,8 @@ their usage to stderr and exit 2 without running the script.
 server on this machine, or takes its address with `--base-url`. [The quick guide](quick.md) has the output and all options.
 
 `quantcheck sweep MANIFEST --out-dir FOLDER` does the same for many builds and writes one table. A baseline build,
-result files for CI and a check of the finished folder are in [the sweep guide](sweep.md).
+result files for CI and a check of the finished folder are in [the sweep guide](sweep.md). [The CI guide](ci.md) has
+examples for GitLab CI and Jenkins.
 
 The bundled tasks are called packs. `quantcheck packs` lists them. `text`, `endpoint` and `card` take them too, as
 `--tasks builtin:NAME`. [The pack guide](packs.md) says what the tasks of each pack were written to

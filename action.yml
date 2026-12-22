@@ -5,7 +5,7 @@ inputs:
     description: "text: saved answers against a task file. code: a saved code screen record"
     required: true
   tasks:
-    description: "text: the task file (JSONL)"
+    description: "text: the task file (JSONL), or builtin:NAME for a bundled pack"
     default: ''
   answers:
     description: "text: the saved answers (JSONL)"
@@ -53,6 +53,12 @@ outputs:
   card:
     description: path of the card file (Markdown). Empty if there is no valid result
     value: ${{ steps.check.outputs.card }}
+  pack:
+    description: name of the bundled pack, if the tasks are one. Empty for another task file
+    value: ${{ steps.check.outputs.pack }}
+  pack-version:
+    description: version number of that pack
+    value: ${{ steps.check.outputs.pack-version }}
 runs:
   using: composite
   steps:

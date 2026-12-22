@@ -35,7 +35,11 @@ This works in `quantcheck text`, `quantcheck endpoint`, `quantcheck card`, `quan
 A file of yours is never replaced by a pack. `--tasks smoke` is a file named `smoke`. If you have a file with the name
 `builtin:smoke`, the command stops and asks you to write `./builtin:smoke` for it.
 
-`compare`, `screen`, `check-exports` and `review` do not take packs.
+The [GitHub Action](action.md) takes `tasks: builtin:NAME` too. `compare`, `screen`, `check-exports` and `review` do not
+take packs.
+
+**Licence.** The packs are not in the list of `LICENSE-DATA`, so they fall under the licence of the code, the MIT License. The file
+`smoke_suite_v1.json` of the code screen is another suite and is under CC BY 4.0.
 
 ## What the tasks were written to find
 

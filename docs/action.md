@@ -96,7 +96,7 @@ Paths are relative to the workspace. An input of the other check stops the step 
 | Input | For | Meaning |
 |---|---|---|
 | `check` | both | `text` or `code`. Required |
-| `tasks` | text | the task file. Required for text |
+| `tasks` | text | the task file, or `builtin:NAME` for a [bundled pack](packs.md). Required for text |
 | `answers` | text | the saved answers. Required for text |
 | `min-passed` | text | the smallest number of passed tasks, at least 1 and at most 6 digits |
 | `baseline` | text | a record from `quantcheck text --save` |
@@ -135,6 +135,8 @@ A notice does not fail the step. If `baseline` and `min-passed` are both empty, 
 | `newly-failed` | tasks that passed in the baseline and fail now. Empty without a baseline |
 | `exit-code` | exit code of the check, also if the step itself does not fail |
 | `card` | path of the card file in Markdown, with forward slashes |
+| `pack` | name of the bundled pack, if the tasks are one. Empty for another task file |
+| `pack-version` | version number of that pack |
 
 If the decision is `inconclusive`, only `decision` and `exit-code` are set.
 
@@ -210,3 +212,6 @@ answers. To compare with the last release without asking it again, keep its reco
 upload it. The log has the table: labels, model names, counts and digests. For a server with a key, put the key in a
 secret, set it as an environment variable of the step, and write `key-env=NAME` at the end of the target.
 `--key-header` is for a server that wants the key in another header.
+
+The install from a checkout downloads the build tool. [The command guide](cli.md#install) says how to install without network.
+[The CI guide](ci.md) has the same check for GitLab CI and for Jenkins.

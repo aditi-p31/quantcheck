@@ -46,6 +46,7 @@ only-include = [
     "src/llm_quantcheck",
     "docs/action.md",
     "docs/card.md",
+    "docs/ci.md",
     "docs/cli.md",
     "docs/packs.md",
     "docs/pypi.md",

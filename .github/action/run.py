@@ -11,7 +11,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
-from llm_quantcheck import card  # noqa: E402
+from llm_quantcheck import card, packs  # noqa: E402
 
 # Input names, and which check they belong to. "check" and "fail-on-flag" belong to both.
 INPUTS = {"text": ("tasks", "answers", "baseline", "min-passed", "expect-model", "expect-answers-sha256"),
@@ -56,6 +56,10 @@ def check_text(work):
     need(baseline or minimum, "check: text needs min-passed, baseline or both")
     need(not minimum or (minimum.isascii() and minimum.isdigit() and len(minimum) < 7 and int(minimum) > 0),
          "min-passed must be a positive whole number with at most 6 digits")
+    try:
+        tasks = packs.resolve(tasks)  # builtin:NAME is a pack of this checkout
+    except packs.PackError as exc:
+        raise Stop("tasks: " + str(exc).rstrip(".")) from None
     record = Path(work, "record.private.json")
     policy = ["--min-passed=" + minimum] if minimum else []
     policy += ["--baseline=" + baseline, "--fail-on-regression"] if baseline else []
@@ -70,7 +74,8 @@ def check_text(work):
     need([card.decision(facts), counts["tasks"], counts["passed"], counts["newly_failed"]]
          == [found["status"], found["tasks"], found["passed"], found.get("newly_failed")],
          "the saved record does not give the same result again")
-    return code, facts, counts
+    pack = packs.find(facts["tasks_sha256"])
+    return code, facts, dict(counts, pack=pack, pack_version=packs.about()["packs"][pack]["version"] if pack else None)
 
 
 def check_code(_):
@@ -121,7 +126,8 @@ def main():
         add_to_summary(text)
         write_outputs(decision=word, tasks=counts["tasks"], passed=counts["passed"],
                       newly_failed=counts.get("newly_failed"), exit_code=code,
-                      card=path.as_posix())  # a back slash would be lost in an unquoted shell word on Windows
+                      card=path.as_posix(),  # a back slash would be lost in an unquoted shell word on Windows
+                      **{name: counts[name] for name in ("pack", "pack_version") if counts.get("pack")})
     except Exception as exc:  # exit 1 means flagged, so nothing else may end with it
         # Refused can repeat a message about the record, and other errors can name a path.
         reason = str(exc) if isinstance(exc, Stop) else "an input cannot be used"
