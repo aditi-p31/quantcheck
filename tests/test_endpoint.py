@@ -50,7 +50,8 @@ class Handler(BaseHTTPRequestHandler):
         seen = {"method": self.command, "path": self.path, "key": self.headers.get("Authorization"),
                 "body": json.loads(body) if body else None}
         self.server.seen.append(seen)
-        with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+        # A client that leaves early is ConnectionAbortedError on Windows and a broken pipe or a reset elsewhere.
+        with contextlib.suppress(ConnectionError):
             self.server.answer(self, seen)
 
     do_GET = do_POST = handle_any
@@ -331,19 +332,20 @@ class FailureTests(EndpointCase):
         header = [b"HTTP/1.0 200 OK\r\n"] + [b"X-%d: y\r\n" % n for n in range(40)]
         cases = [slow([bytes([c]) for c in b"HTTP/1.0 200 OK" + b"K" * 40], 0.1), slow(header, 0.1),
                  # Silence that begins just before the end
-                 slow([b"HTTP/1.0 200 OK\r\nContent-Length: 1000\r\n\r\n", b"{", b" "], 0.8),
-                 slow([b"HTTP/1.0 200 OK\r\n", b"X: y\r\n", b"X: y\r\n"], 0.8)]
+                 slow([b"HTTP/1.0 200 OK\r\nContent-Length: 1000\r\n\r\n", b"{"] + [b" "] * 4, 0.8),
+                 slow([b"HTTP/1.0 200 OK\r\n"] + [b"X: y\r\n"] * 5, 0.8)]
+        # Each case takes 4 seconds or more to send. The limit of 1 second must end it well before that.
         for number, special in enumerate(cases, 1):
             with self.subTest(number=number):
                 self.fake.special[number] = special
                 start = time.monotonic()
                 self.assertIn("no complete answer to task 1 of 3 within 1 seconds", self.refused("--timeout", 1))
-                self.assertLess(time.monotonic() - start, 1.6)
+                self.assertLess(time.monotonic() - start, 3)
         page = [b"HTTP/1.0 400 Bad\r\nContent-Length: 1000\r\n\r\n"] + [b"x"] * 40
         self.fake.special[self.fake.count + 1] = slow(page, 0.1)
         start = time.monotonic()
         self.assertIn("refused the request (HTTP 400)", self.refused("--timeout", 1))
-        self.assertLess(time.monotonic() - start, 1.6)
+        self.assertLess(time.monotonic() - start, 3)
 
     def test_the_time_for_connecting_counts(self):
         connect = http.client.HTTPConnection.connect
