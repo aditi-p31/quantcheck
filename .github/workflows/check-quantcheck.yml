@@ -7,7 +7,20 @@ on:
       - 'tests/**'
       - 'examples/**'
       - 'rerun-2026-10/scripts/**'
+      - 'src/**'
+      - 'docs/**'
+      - 'pyproject.toml'
+      - 'smoke_suite_v1.json'
+      - 'CITATION.cff'
+      - 'README.md'
+      - 'LICENSE*'
+      - '.gitattributes'
       - '.github/workflows/check-quantcheck.yml'
+      - '.github/workflows/publish.yml'
+  push:
+    branches: [main]
+  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -21,10 +34,10 @@ jobs:
       matrix:
         python: ['3.9', '3.12']
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python }}
       - name: Exercise screens and comparison without model downloads
@@ -32,3 +45,28 @@ jobs:
           python -B -m unittest discover -s tests
           python -B examples/text/demo.py
           python -B harness/intoto.py verify-run examples/intoto/qwen2.5-coder-3b-instruct-q2_K
+
+  wheel-install:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+        python: ['3.9', '3.12']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Test the command from the checkout
+        run: |
+          python -B -m unittest discover -s tests -p test_cli.py -v
+          python -B -m unittest discover -s tests -p test_hub.py -v
+          python -B -m unittest discover -s tests -p 'test_endpoint*.py' -v
+      - name: Build, install and use the wheel in a new environment
+        run: python -B -m unittest discover -s tests -p test_wheel_install.py -v
+        env:
+          QUANTCHECK_TEST_WHEEL: '1'

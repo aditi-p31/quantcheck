@@ -1,0 +1,1074 @@
+"""Ask a running OpenAI-compatible server the tasks, save its answers and score them with the unchanged text screen.
+
+An endpoint hides the model file. Everything it says about itself is recorded as reported, not as verified.
+"""
+import argparse
+import contextlib
+import copy
+import datetime
+import hashlib
+import http.client
+import io
+import json
+import os
+from pathlib import Path
+import re
+import socket
+import threading
+import time
+import types
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+import urllib.request
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+    import msvcrt
+
+from llm_quantcheck import __version__, cli, doctor
+from llm_quantcheck.cli import note
+from llm_quantcheck.hub import Hub, NoRedirect, Retry
+
+TIMEOUT = 300  # seconds for one answer. A server may load the model first
+PROBE_TIMEOUT = 10  # seconds for one page about the server
+TRIES = 4  # requests for one answer if the server says HTTP 429 or 5xx
+PAUSE = 2  # seconds before the second request, doubled each time
+LONGEST_PAUSE = 60  # a server can ask for a pause with Retry-After
+PROGRESS = 5  # seconds between two lines about the progress
+LIMIT = 16 << 20  # bytes in one reply
+SCORED_AS = "length"  # what the screen gets for an answer without a finish reason. It then scores "truncated"
+KEY_LENGTH = 16  # a shorter key is a placeholder such as "EMPTY", which can be part of a normal reply
+SCHEMA = "quantcheck.endpoint.v1"
+HEAD = b'{"requested":{"max_tokens":'  # how every .partial file begins
+NOTICE = ("Answers from an endpoint. The model file was not seen and not verified. "
+          "Everything under reported is what the server said about itself. "
+          "Everything under requested was asked for, and a server can ignore it without saying so.")
+SCREEN_OPTIONS = ("baseline", "min_passed", "fail_on_regression", "save", "junit", "expect_model")
+SETTING_OPTIONS = {"tasks_sha256": "--tasks file", "url": "--url", "model": "--model", "max_tokens": "--max-tokens",
+                   "seed": "seed setting"}
+# What the reason codes of the scripts mean for a reply. Other codes are shown as they are.
+REASONS = {
+    "expected_chat_response": "it is not a chat completion",
+    "expected_one_choice": "it does not have exactly one choice",
+    "expected_assistant_text": "it has no text answer",
+    "invalid_finish": "its finish reason is not stop, length or max_tokens",
+    "invalid_service_label": "its model name or id is missing or not usable",
+    "unexpected_response": "it holds an error, a refusal or a tool call",
+    "inconsistent_chat_choice": "it holds an error, a refusal, a tool call or parts that disagree",
+    "invalid_usage": "its token counts are not usable",
+    "resolve_stop_reason": "it has a stop_reason whose meaning is not known",
+    "incomplete_response": "it says that it is not complete",
+}
+NO_END = ("it has no finish reason and no text, so nothing shows that the model answered. A model that gives only empty "
+          "tokens can cause this")
+NO_END_REASONING = "it has no finish reason, and it has reasoning but no answer"
+NO_END_OTHER = "it has no finish reason and no text. Its message holds something else, which this command cannot score"
+
+
+class EndpointError(Exception):
+    """A one-line reason why the run stopped.
+
+    "again" is False if the same command cannot continue it, and None if the same reply is likely to come back.
+    """
+
+    def __init__(self, message, again=True):
+        super().__init__(message)
+        self.again = again
+
+
+class EndedWithoutText(EndpointError):
+    """The server ended an answer and sent no text. Another try can hide that, so the run cannot be continued."""
+
+    def __init__(self, message):
+        super().__init__(message + " The task was not asked again, because another answer would hide this. The run cannot "
+                         "be continued. Start again with a new name for --save-answers, if possible on a newly started "
+                         "server.", again=False)
+
+
+def now():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def read_url(text):
+    """Return (address of the chat page, address before /v1). Error lines never repeat the text: it can hold a secret."""
+    try:
+        parts = urlsplit(text)
+        host, _ = parts.hostname, parts.port
+    except ValueError:
+        host = None
+    if not host or parts.scheme not in ("http", "https") or not re.fullmatch("[!-~]+", text):
+        raise EndpointError("--url is not usable. Use a form such as http://127.0.0.1:8080/v1")
+    if parts.username is not None or parts.password is not None or "?" in text or "#" in text:
+        raise EndpointError("--url must not hold a user name, a password, a query or a fragment. "
+                            "For a key, use --key-env.")
+    base = "%s://%s%s" % (parts.scheme, parts.netloc.lower(), parts.path.rstrip("/"))
+    if base.endswith("/chat/completions"):
+        base = base[:-len("/chat/completions")]
+    elif not re.search(r"/v[0-9]+$", base):
+        base += "/v1"
+    return base + "/chat/completions", re.sub(r"/v[0-9]+$", "", base)
+
+
+def read_key(name):
+    """The key from the environment. The name is not repeated, because people paste the key itself there."""
+    if name is None:
+        return None
+    key = os.environ.get(name, "").strip()
+    if not key:
+        raise EndpointError("--key-env takes the name of an environment variable that holds the key. "
+                            "The one given is not set or is empty.")
+    if not re.fullmatch("[!-~]+", key):
+        raise EndpointError("the key in the variable of --key-env has characters that a key cannot have.")
+    return key
+
+
+def read_proxy(url):
+    """The host of the proxy that urllib takes for this address from the environment or the system, or None."""
+    parts = urlsplit(url)
+    value = urllib.request.getproxies().get(parts.scheme)
+    if not value or urllib.request.proxy_bypass(parts.netloc):
+        return None
+    try:
+        return urlsplit(value if "://" in value else "//" + value).hostname or "of unknown name"
+    except ValueError:
+        return "of unknown name"
+
+
+def text_or_none(value):
+    """A short printable text from the server, a number, or None. Nothing else gets into the record."""
+    if type(value) is int:
+        return value
+    return value if isinstance(value, str) and 0 < len(value) <= 500 and value.isprintable() else None
+
+
+def file_name(value):
+    """The last part of a local path. The folders can name a person. A Hub name such as OWNER/NAME stays whole."""
+    if isinstance(value, str) and (value.startswith(("/", "~", ".")) or "\\" in value):
+        value = re.split(r"[/\\]", value.rstrip("/\\"))[-1]
+    return text_or_none(value)
+
+
+class Limit:
+    """Ends one request when its time is up, also while the server sends its reply headers slowly.
+
+    The timeout of a socket is for each read only. Finding the server, connecting and the start of https are not cut
+    short: if they took too long, the request ends right after them.
+    """
+
+    def __init__(self, seconds):
+        self.passed, self.sock = False, None
+        self.timer = threading.Timer(seconds, self.end)
+        self.timer.daemon = True
+
+    def __enter__(self):
+        self.timer.start()
+        return self
+
+    def __exit__(self, *_):
+        self.timer.cancel()
+
+    def end(self):
+        self.passed = True
+        if self.sock is not None:
+            with contextlib.suppress(OSError):
+                socket.socket.shutdown(self.sock, socket.SHUT_RDWR)  # wakes the read that is waiting
+
+    def watch(self, sock):
+        self.sock = sock
+        if self.passed:
+            raise TimeoutError
+
+
+class Limited:
+    """Gives the socket of each connection to the Limit of its request."""
+
+    def do_open(self, http_class, req, **options):
+        def connection(*args, **more):
+            made = http_class(*args, **more)
+            connect = made.connect
+
+            def watched():
+                connect()
+                req.limit.watch(made.sock)
+            made.connect = watched
+            return made
+        return super().do_open(connection, req, **options)
+
+
+class LimitedHTTP(Limited, urllib.request.HTTPHandler):
+    pass
+
+
+class LimitedHTTPS(Limited, urllib.request.HTTPSHandler):
+    pass
+
+
+class Server:
+    """Requests to one endpoint. No redirect is followed, so nothing is sent to another address.
+
+    For another machine, a proxy from the environment is used as usual. collect() names it on stderr.
+    """
+
+    def __init__(self, url, key, timeout, local):
+        self.url, self.root = read_url(url)
+        self.key, self.timeout = key, timeout
+        self.host = urlsplit(self.url).hostname
+        # A proxy from the environment must not get prompts that are meant for this machine.
+        direct = [urllib.request.ProxyHandler({})] if local else []
+        self.opener = urllib.request.build_opener(NoRedirect, LimitedHTTP, LimitedHTTPS, *direct)
+
+    def send(self, url, payload=None, timeout=PROBE_TIMEOUT):
+        """Return (body, content type)."""
+        headers = {"User-Agent": "quantcheck/" + __version__, "Accept": "application/json", "Accept-Encoding": "identity"}
+        if payload is not None:
+            headers["Content-Type"] = "application/json"
+            payload = json.dumps(payload).encode("utf-8")
+        request = urllib.request.Request(url, data=payload, headers=headers)
+        if self.key:
+            request.add_unredirected_header("Authorization", "Bearer " + self.key)
+        end = time.monotonic() + timeout
+        with Limit(timeout) as request.limit:
+            try:
+                return self.read(request, timeout, end)
+            except HTTPError:
+                raise
+            except (OSError, http.client.HTTPException, ValueError):
+                if request.limit.passed:
+                    raise TimeoutError from None
+                raise
+
+    def read(self, request, timeout, end):
+        try:
+            reply = self.opener.open(request, timeout=timeout)
+        except HTTPError as exc:
+            exc.start = ""
+            with contextlib.suppress(OSError, http.client.HTTPException, ValueError):
+                exc.start = exc.read(1 << 16).decode("utf-8", "replace")
+            raise
+        with reply:
+            body = b""
+            while True:
+                block = reply.read1(1 << 16)
+                body += block
+                if not block:
+                    break
+                if len(body) > LIMIT:
+                    raise EndpointError("the endpoint sent a reply that is too long.")
+                if time.monotonic() > end:
+                    raise TimeoutError
+            length = reply.headers.get("Content-Length")
+            if request.limit.passed or length is not None and length.isdigit() and len(body) < int(length):
+                raise http.client.IncompleteRead(b"")
+            return body, reply.headers.get("Content-Type") or ""
+
+    def ask(self, payload, place):
+        """One answer as raw bytes. Only HTTP 429 and 5xx are tried again, and not if the model repeated itself."""
+        for attempt in range(1, TRIES + 1):
+            try:
+                return self.send(self.url, payload, self.timeout)
+            except HTTPError as exc:
+                with exc:
+                    if exc.code != 429 and exc.code < 500:
+                        raise self.refusal(exc) from None
+                    if "token repeat limit reached" in exc.start:  # seen on Ollama 0.40.25
+                        raise EndedWithoutText(
+                            "the server ended the answer to %s because the model repeated one token (HTTP %d). It sent no "
+                            "text, so there is nothing to score. With --max-tokens 99 or less the limit should end the answer "
+                            "first, so that it is scored. Use the same limit for the baseline run." % (place, exc.code)
+                        ) from None
+                    pause = exc.headers.get("Retry-After", "").strip()
+                pause = int(pause) if re.fullmatch("[0-9]{1,9}", pause) else PAUSE * 2 ** (attempt - 1)
+                if pause > LONGEST_PAUSE:
+                    raise EndpointError("the endpoint answered %s with HTTP %d and asks to wait %d seconds."
+                                        % (place, exc.code, pause)) from None
+                if attempt == TRIES:
+                    raise EndpointError("the endpoint answered %s with HTTP %d, %d times in a row."
+                                        % (place, exc.code, TRIES)) from None
+                note("quantcheck endpoint: HTTP %d for %s. Asking again in %d s" % (exc.code, place, pause))
+                time.sleep(pause)
+            except (OSError, http.client.HTTPException, ValueError) as exc:
+                reason = exc.reason if isinstance(exc, URLError) else exc
+                if isinstance(reason, TimeoutError) or "timed out" in str(reason):  # socket.timeout before Python 3.10
+                    raise EndpointError("no complete answer to %s within %g seconds. A longer --timeout can help."
+                                        % (place, self.timeout)) from None
+                if isinstance(exc, (http.client.HTTPException, ConnectionResetError)):
+                    raise EndpointError("the connection was cut during the reply to %s." % place) from None
+                problem = Hub.unreachable(exc, "the host in --url")
+                raise EndpointError("cannot reach the host in --url (%s). Check that the server runs and that --url is "
+                                    "right." % type(reason).__name__ if isinstance(problem, Retry)
+                                    else str(problem)) from None
+
+    def refusal(self, exc):
+        """One line for an HTTP error. The body is not shown, because it can repeat the prompt or the key."""
+        if exc.code in (301, 302, 303, 307, 308):
+            return EndpointError("the endpoint redirects to another address (HTTP %d). It was not followed, so that the "
+                                 "key and the prompts stay here. Give the final address in --url." % exc.code)
+        if exc.code in (401, 403):
+            return EndpointError("the endpoint refused the key in the variable of --key-env (HTTP %d)." % exc.code
+                                 if self.key else "the endpoint asks for a key (HTTP %d). Put it in an environment "
+                                 "variable and give the name of that variable with --key-env." % exc.code)
+        if exc.code == 404:
+            return EndpointError("the endpoint has no such page or model (HTTP 404). Check --url and --model. "
+                                 "/v1 is added to an address that does not end in a version.")
+        body = exc.start
+        named = [w for w in ("max_tokens", "temperature", "seed", "system", "context") if re.search(r"\b%s\b" % w, body)]
+        return EndpointError("the endpoint refused the request (HTTP %d).%s%s%s" % (
+            exc.code, " Its message mentions %s." % ", ".join(named) if named else "",
+            " Without a seed: --no-seed." if "seed" in named else "",
+            " It asks for max_completion_tokens, which this command does not send, so it cannot use this server."
+            if "max_completion_tokens" in body else ""))
+
+    def page(self, path):
+        """A JSON page of the server as an object, or {} if it has no such page. HTTP 429 and 503 are tried again."""
+        for attempt in range(1, TRIES + 1):
+            try:
+                data = json.loads(self.send(path)[0].decode("utf-8"))
+                return data if isinstance(data, dict) else {}
+            except HTTPError as exc:
+                exc.close()
+                if exc.code not in (429, 503) or attempt == TRIES:
+                    return {}
+                pause = PAUSE * 2 ** (attempt - 1)  # llama-server says 503 on every page while it loads the model
+                note("quantcheck endpoint: HTTP %d for %s. Asking again in %d s" % (exc.code, urlsplit(path).path, pause))
+                time.sleep(pause)
+            except (EndpointError, OSError, http.client.HTTPException, ValueError, RecursionError):
+                return {}
+
+    def facts(self, model):
+        """What the server says about itself. Only GET requests, and only pages that change nothing.
+
+        The model list names the kind of server for llama.cpp and vLLM. Ollama is known by its version page.
+        """
+        def rows(page, name):
+            found = page.get(name)
+            return [r for r in found if isinstance(r, dict)] if isinstance(found, list) else []
+
+        def inner(row, name):
+            return row[name] if isinstance(row.get(name), dict) else {}
+
+        listed = rows(self.page(self.url[:-len("/chat/completions")] + "/models"), "data")
+        own = [r for r in listed if r.get("id") == model]
+        kind = {r.get("owned_by") for r in listed if isinstance(r.get("owned_by"), str)}
+        found = {}
+        if kind == {"llamacpp"}:
+            row = (own or (listed if len(listed) == 1 else [{}]))[0]
+            props, meta = self.page(self.root + "/props"), inner(row, "meta")
+            template = props.get("chat_template")
+            found.update(software="llama.cpp", version=props.get("build_info"), model=row.get("id"),
+                         model_file=None if props.get("role") == "router" else file_name(props.get("model_path")),
+                         quantization=props.get("model_ftype") or meta.get("ftype"), size=meta.get("size"),
+                         context_length=meta.get("n_ctx"))
+            if isinstance(template, str) and template:
+                found["chat_template_sha256"] = hashlib.sha256(template.encode("utf-8", "replace")).hexdigest()
+        elif "vllm" in kind:
+            row = (own or [{}])[0]
+            found.update(software="vLLM", version=self.page(self.root + "/version").get("version"), model=row.get("id"),
+                         model_file=file_name(row.get("root")), context_length=row.get("max_model_len"))
+        else:
+            version = self.page(self.root + "/api/version").get("version")
+            tags = self.page(self.root + "/api/tags") if version else {}
+            if isinstance(tags.get("models"), list):
+                own = [r for r in rows(tags, "models") if r.get("name") in (model, model + ":latest")]
+                first = (own or [{}])[0]
+                # One name can have a row for each runner. All their digests are kept.
+                found.update(software="Ollama", version=version, model=first.get("name"),
+                             model_digest=" ".join(sorted({str(r["digest"]) for r in own if r.get("digest")})),
+                             quantization=inner(first, "details").get("quantization_level"), size=first.get("size"),
+                             remote_host=first.get("remote_host"))
+        clean = {k: text_or_none(v) for k, v in found.items() if text_or_none(v) is not None}
+        if self.leaks(clean):
+            raise EndpointError("a page of the endpoint repeats the key, so nothing from it was saved.", again=False)
+        return clean
+
+    def leaks(self, value):
+        return bool(self.key) and len(self.key) >= KEY_LENGTH and self.key in "\n".join(strings(value))
+
+
+def no_finish_reason(reply):
+    """True if the only choice has a text or reasoning, but its finish reason is null or missing.
+
+    The server ended this answer without saying why. That is never a finished answer, so it must not pass. If there is no
+    text either, nothing shows that the model answered, and the reply is refused.
+    """
+    choices = reply.get("choices")
+    choice = choices[0] if isinstance(choices, list) and len(choices) == 1 and isinstance(choices[0], dict) else {}
+    message = choice.get("message")
+    return (isinstance(message, dict) and choice.get("finish_reason") is None and isinstance(message.get("content"), str)
+            and bool(message["content"] or message.get("reasoning") or message.get("reasoning_content")))
+
+
+def ended_without_text(reply):
+    """The reason if the only choice has no finish reason and nothing to score, else None.
+
+    A refusal, a tool call and an error have their own reason. Ollama 0.32.6 can leave out the model name and the role if
+    every token was empty (read in its source, not seen on a server), so this comes before the scripts.
+    """
+    choices = reply.get("choices")
+    choice = choices[0] if isinstance(choices, list) and len(choices) == 1 and isinstance(choices[0], dict) else {}
+    message = choice.get("message")
+    if choice and message is None and reply.get("object") == "chat.completion":  # the whole message is null or left out
+        message = {}
+    if (not isinstance(message, dict) or choice.get("finish_reason") is not None or reply.get("error")
+            or no_finish_reason(reply) or any(message.get(k) for k in ("error", "refusal", "tool_calls", "function_call"))):
+        return None
+    if message.get("content") is None and (message.get("reasoning") or message.get("reasoning_content")):
+        return NO_END_REASONING
+    return NO_END_OTHER if any(value for name, value in message.items() if name != "role") else NO_END
+
+
+def strings(value):
+    """Every text inside a JSON value, names included."""
+    if isinstance(value, dict):
+        value = [*value.keys(), *value.values()]
+    if isinstance(value, list):
+        return [s for item in value for s in strings(item)]
+    return [value] if isinstance(value, str) else []
+
+
+class Scripts:
+    """The unchanged scripts: from_chat reads one reply, text_screen checks and scores the answers."""
+
+    def __init__(self, root):
+        self.root = root
+        self.screen = doctor.load(root, "text_screen")
+        self.chat = doctor.load(root, "from_chat", "examples/text")
+
+    def check(self, tasks, data):
+        """Read an answers file from memory with the reader of "text --answers"."""
+        self.screen.import_answers(types.SimpleNamespace(open=lambda mode: io.BytesIO(data)), tasks, None)
+
+    def row(self, task, payload, reply):
+        """One line of the answers file. Raises an error of the scripts if they would refuse the reply."""
+        plain = copy.deepcopy(reply)
+        for choice in plain["choices"] if isinstance(plain.get("choices"), list) else []:
+            # vLLM puts the id of the stop token here. The run sends no stop texts, so a number is a normal end.
+            if isinstance(choice, dict) and type(choice.get("stop_reason")) is int and choice.get("finish_reason") == "stop":
+                del choice["stop_reason"]
+        if plain.get("usage", 0) is None:  # the same as no token counts
+            del plain["usage"]
+        cut = no_finish_reason(reply)
+        if cut:
+            plain["choices"][0]["finish_reason"] = SCORED_AS
+            plain.pop("usage", None)  # Ollama sends zeros here, which the importer refuses for a text
+        # Reply ids are saved but may repeat: older Ollama versions pick them from only 999 numbers.
+        row = self.chat.convert({"task_id": task["id"], "request": payload, "response": plain}, set())
+        row["collected"] = {"schema": SCHEMA, "artifact_verified": False}
+        if cut:
+            # The importer still looks for refusals and tool calls. After that the row keeps only what the server sent.
+            self.check([task], self.screen.canonical(row) + b"\n")
+            del row["choices"]
+            row["collected"]["no_finish_reason"] = dict({k: reply[k] for k in ("choices", "usage") if k in reply},
+                                                        scored_as=SCORED_AS)
+        else:
+            row["choices"] = reply["choices"]
+        self.check([task], self.screen.canonical(row) + b"\n")
+        return row
+
+    def refuses(self, args, tasks, tasks_hash, baseline):
+        """The reason why the screen would refuse these options, or None. Runs before the first request."""
+        class Ready(BaseException):
+            pass
+
+        def ready(*_):
+            raise Ready
+
+        out = io.StringIO()
+        try:
+            with cli.replaced(self.screen, import_answers=ready), contextlib.redirect_stdout(out), \
+                    contextlib.redirect_stderr(out):  # it reports wrong arguments there
+                self.screen.main(args)
+        except Ready:
+            if baseline is None:
+                return None
+            source = self.screen.read_record(Path(baseline), tasks, tasks_hash)["source"]["type"]
+            return None if source == "imported" else "incompatible_sources: --baseline is from a run on a local file"
+        except SystemExit:
+            pass
+        reason = json.loads(out.getvalue()).get("reason")
+        return "arguments: --min-passed takes a whole number" if reason == "arguments" else reason
+
+
+def lock(file):
+    """Lock an open file until it is closed. False if another program holds the lock."""
+    if fcntl:
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        return True
+    os.lseek(file, 1 << 30, os.SEEK_SET)  # far behind the text, because Windows blocks reading a locked part
+    try:
+        msvcrt.locking(file, msvcrt.LK_NBLCK, 1)
+    except OSError:
+        return False
+    return True
+
+
+class Run:
+    """One set of answers. They are kept in ANSWERS.partial until every task has one.
+
+    That file is locked from load() to close(), so two runs cannot work on the same name.
+    """
+
+    def __init__(self, path, scripts, tasks, settings):
+        self.path, self.partial, self.record = path, path + ".partial", path + ".run.json"
+        self.scripts, self.tasks, self.settings = scripts, tasks, settings
+        self.head, self.rows, self.resumed = None, {}, False
+        self.stream, self.done, self.late = None, False, {}
+        self.first, self.seen = {}, {}  # facts at the start of this run, and facts that only a continued run got to see
+        self.unconfirmed = False  # True while a fact that an earlier run read is missing
+
+    def identity(self, row):
+        return row["model"], row.get("system_fingerprint")
+
+    def check_names(self):
+        for path in (self.path, self.partial, self.record):
+            if os.path.islink(path) or (os.path.lexists(path) and not os.path.isfile(path)):
+                raise EndpointError("--save-answers: a needed name is taken by a link or a folder.", again=False)
+        if os.path.exists(self.path):
+            raise EndpointError("--save-answers: the file already exists. Give a new name, or score it with "
+                                "quantcheck text --tasks TASKS --answers ANSWERS.", again=False)
+
+    def is_current(self):
+        """True if the open file is still the one named ANSWERS.partial."""
+        try:
+            return os.path.samestat(os.fstat(self.stream.fileno()), os.stat(self.partial))
+        except FileNotFoundError:
+            return False
+
+    def open(self):
+        """Open and lock the .partial file. Private from the start: the answers can hold what the prompts hold."""
+        flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+        for _ in range(5):
+            stream = open(os.open(self.partial, flags, 0o600), "a+b")
+            try:
+                free = lock(stream.fileno())
+            except BaseException:
+                stream.close()
+                raise
+            if not free:
+                stream.close()
+                break
+            self.stream = stream
+            if self.is_current():
+                return
+            self.stream = None  # the run that held the lock has just removed the file
+            stream.close()
+        raise EndpointError("another run is using this name for --save-answers. Wait for its end, or give a new name.",
+                            again=False)
+
+    def close(self):
+        """Release the lock. The .partial file goes if it is empty or its answers have their final name."""
+        stream, windows, remove = self.stream, not fcntl, False
+        if stream is None:
+            return
+        with contextlib.suppress(OSError):
+            remove = (self.done or not os.fstat(stream.fileno()).st_size) and self.is_current()
+            if remove and not windows:
+                os.unlink(self.partial)
+        self.stream = None
+        with contextlib.suppress(OSError):
+            stream.close()
+            if remove and windows:  # an open file cannot be removed there
+                os.unlink(self.partial)
+
+    def load(self):
+        """Read the answers of an earlier run that stopped. Refuse them if anything about the run differs.
+
+        Nothing in the file is changed before it is known to come from this command.
+        """
+        self.check_names()
+        self.open()
+        self.check_names()  # another run may have finished in between
+        self.stream.seek(0)
+        data = self.stream.read()
+        whole = data[:data.rfind(b"\n") + 1]  # the last run may have stopped while it wrote a line
+        rows = []
+        try:
+            if whole:
+                lines = whole.splitlines()
+                head, *found = [self.scripts.screen.parse(line.decode("utf-8")) for line in lines]
+                if head["schema"] != SCHEMA:
+                    raise ValueError
+                saved, facts, started = dict(head["requested"]), dict(head["server"]), head["started_utc"]
+                if found and found[-1].keys() == {"ended_without_text"}:
+                    raise EndpointError("in the run that wrote the .partial file the server ended the answer to task %d "
+                                        "without a text. Another try could hide that, so the run cannot be continued. Give a "
+                                        "new name to --save-answers." % found[-1]["ended_without_text"], again=False)
+                if found and "server_changed" in found[-1]:
+                    raise EndpointError("the server changed during the run that wrote the .partial file, so its answers can "
+                                        "be mixed. Give a new name to --save-answers.", again=False)
+                for row in found:
+                    if row.keys() == {"server_facts"}:
+                        self.seen.update(row["server_facts"])
+                rows, lines = ([x for x, row in zip(both, found) if row.keys() != {"server_facts"}]
+                               for both in (found, lines[1:]))
+                by_id = {t["id"]: t for t in self.tasks}
+                if saved == self.settings:
+                    for row, line in zip(rows, lines):
+                        self.scripts.check([by_id.pop(row["id"])], line + b"\n")
+                        mark = row["collected"].get("no_finish_reason")
+                        if mark and (row["finish_reason"], row["answer"]) != (
+                                SCORED_AS, mark["choices"][0]["message"]["content"]):
+                            raise ValueError
+            elif not (data.startswith(HEAD) or HEAD.startswith(data)):
+                raise ValueError
+        except (ValueError, LookupError, TypeError, AttributeError, RecursionError):
+            raise EndpointError("the .partial file is damaged or not from this command. It was not changed. Give a new name "
+                                "to --save-answers, or delete that file if you do not need it.", again=False) from None
+        for key in self.settings if rows else ():
+            if saved.get(key) != self.settings[key]:
+                raise EndpointError("the .partial file holds answers for another %s. Use the same one to continue, or "
+                                    "give a new name to --save-answers." % SETTING_OPTIONS.get(key, key), again=False)
+        self.rows = {r["id"]: r for r in rows}
+        self.check_record()
+        if rows:
+            self.head, self.resumed = {"server": facts, "started_utc": started}, True
+        else:
+            whole = b""
+        if whole != data:
+            self.stream.truncate(len(whole))
+
+    def unexplained(self):
+        """The answers without a finish reason, with what the server sent in its place."""
+        found = []
+        for number, task in enumerate(self.tasks, 1):
+            sent = self.rows[task["id"]]["collected"].get("no_finish_reason")
+            if sent:
+                # A name that the server left out is left out here too.
+                reported = {k: part[k] for k, part in (("finish_reason", sent["choices"][0]), ("usage", sent)) if k in part}
+                found.append({"task": number, "id": task["id"], "reported": reported})
+        return found
+
+    def data(self):
+        return b"".join(self.scripts.screen.canonical(self.rows[t["id"]]) + b"\n" for t in self.tasks)
+
+    def check_record(self):
+        """A .run.json file may exist only if a run stopped between writing it and naming these same answers."""
+        if not os.path.exists(self.record):
+            return
+        screen = self.scripts.screen
+        try:
+            found = screen.parse(Path(self.record).read_text(encoding="utf-8"))
+            if (len(self.rows) == len(self.tasks) and found["schema"] == SCHEMA
+                    and found["answers_sha256"] == screen.sha(self.data())):
+                return
+        except (ValueError, KeyError, RecursionError):
+            pass
+        raise EndpointError("--save-answers: a .run.json file with this name already exists. Give a new name.", again=False)
+
+    def write(self, lines):
+        self.stream.write(b"".join(self.scripts.screen.canonical(line) + b"\n" for line in lines))
+        self.stream.flush()
+        os.fsync(self.stream.fileno())
+
+    def known(self):
+        """Every fact read so far. A resumed run can be the first to see one."""
+        return {**self.first, **self.seen, **self.head["server"]}
+
+    def changed(self, facts, strict):
+        """What differs from the facts read so far, as text, else None.
+
+        If not strict, a fact may be missing that was missing at the start of the run too. A router forgets such facts when
+        it unloads the model, and gives them again once it has loaded it for the next answer. See confirm().
+        """
+        known, begun = self.known(), self.head["server"]
+        for key in sorted(known.keys() & facts.keys()):
+            if known[key] != facts[key]:
+                return "the server reported another %s since the run began: %s, then %s." % (
+                    key.replace("_", " "), ascii(known[key]), ascii(facts[key]))
+        gone = sorted(known.keys() - facts.keys())
+        for names, words in (([k for k in gone if k in begun], "did when the run began"),
+                             ([k for k in gone if k not in begun and strict], "first reported when the run was continued")):
+            if names:
+                return "the server no longer reports what it %s: %s." % (words, ", ".join(names).replace("_", " "))
+        if facts and not known:
+            return "the server reported nothing about itself when the run began and now says that it is %s." % ascii(
+                facts["software"])
+        return None
+
+    def compare(self, read, strict):
+        """The facts of the server now, and what is wrong with them or None."""
+        facts = read()
+        if self.head is None:
+            self.head = {"server": facts, "started_utc": now()}
+        if self.changed(facts, strict):  # a page can fail once
+            time.sleep(PAUSE)
+            facts = read()
+        return facts, self.changed(facts, strict)
+
+    def confirm(self, read, place):
+        """Before the first new answer is saved, every fact that was missing at the start must be back and the same.
+
+        Without this, a run that stops early would leave answers of a server that nobody compared.
+        """
+        if not self.unconfirmed:
+            return
+        facts, problem = self.compare(read, True)
+        if problem:
+            raise EndpointError("%s The answer to %s was not saved. Run the same command again with the server as it was, or "
+                                "start with a new name for --save-answers." % (problem, place), again=False)
+        self.unconfirmed = False
+        new = {k: v for k, v in facts.items() if k not in self.known()}
+        if new:
+            self.write([{"server_facts": new}])
+            self.seen.update(new)
+
+    def same_server(self, read, last=False):
+        """Read what the server says about itself. Stop if that is not what it said before.
+
+        More facts of the same software are no change: llama-server as a router describes a model only once it is loaded.
+        """
+        strict = last or len(self.rows) == len(self.tasks)  # without a new answer, a missing fact does not come back
+        facts, problem = self.compare(read, strict)
+        if problem and last:
+            self.write([{"server_changed": True}])  # going back to the first server must not make these answers good
+            raise EndpointError(problem + " The answers can be mixed. Start again with a new name for --save-answers.",
+                                again=False)
+        if problem:
+            raise EndpointError(problem + " No task was sent. Run the same command again with the server as it was, or "
+                                "start with a new name for --save-answers.", again=False)
+        self.late = {k: v for k, v in facts.items() if k not in self.head["server"]}
+        if not last:
+            gone = sorted(self.known().keys() - facts.keys())
+            if gone:
+                self.unconfirmed = True
+                note("quantcheck endpoint: not reported now, as at the start of the run: %s. This must be back with the same "
+                     "value after the next answer, or that answer is not saved" % ", ".join(gone).replace("_", " "))
+            self.first = facts
+            new = {k: v for k, v in self.late.items() if k not in self.seen}
+            if new:  # for the next run, if this one stops too
+                self.write([{"server_facts": new}])
+        return facts
+
+    def add(self, row, place, read):
+        first = next(iter(self.rows.values()), row)
+        if self.identity(first) != self.identity(row):
+            what = "model name" if first["model"] != row["model"] else "system fingerprint"
+            old, new = (r["model"] if what == "model name" else r.get("system_fingerprint") for r in (first, row))
+            raise EndpointError("the %s in the replies changed from %s to %s at %s. That answer was not saved. Start "
+                                "again with a new name for --save-answers." % (what, ascii(old), ascii(new), place),
+                                again=False)
+        self.confirm(read, place)
+        self.append(row)
+        self.rows[row["id"]] = row
+
+    def append(self, line):
+        """Write one line to the .partial file. The first one gets the header before it."""
+        self.write(([] if self.rows else [dict(self.head, schema=SCHEMA, requested=self.settings)]) + [line])
+
+    def finish(self):
+        """Write the record and then the answers. The answers get their final name only here."""
+        screen, data = self.scripts.screen, self.data()
+        try:
+            self.scripts.check(self.tasks, data)
+        except ValueError as exc:
+            raise EndpointError("the saved answers do not fit together (%s). Delete the .partial file and start again."
+                                % exc, again=False) from None
+        model, fingerprint = self.identity(self.rows[self.tasks[0]["id"]])
+        reported = {"reply_model": model, "reply_system_fingerprint": fingerprint, "server": self.head["server"]}
+        if self.late:
+            # All facts missing before the first answer. A continued run can have read some before its last answer.
+            reported["server_only_at_the_end"] = self.late
+        record = {"schema": SCHEMA, "artifact_verified": False, "notice": NOTICE, "quantcheck": __version__,
+                  "requested": self.settings, "answers": len(self.tasks), "answers_sha256": screen.sha(data),
+                  "reported": reported, "started_utc": self.head["started_utc"], "finished_utc": now(),
+                  "continued": self.resumed}
+        unexplained = self.unexplained()
+        if unexplained:
+            record["answers_without_finish_reason"] = {"count": len(unexplained), "scored_as": SCORED_AS,
+                                                       "tasks": unexplained}
+        self.check_names()
+        self.check_record()
+        if os.path.exists(self.record):  # about these same answers, see check_record
+            os.unlink(self.record)
+        screen.write_once(Path(self.record), (json.dumps(record, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+        try:
+            screen.write_once(Path(self.path), data)
+        except OSError:
+            os.unlink(self.record)  # written two lines above
+            raise
+        self.done = True
+
+
+def positive(kind):
+    def read(text):
+        value = kind(text)
+        if not 0 < value < 10**6:
+            raise ValueError
+        return value
+    read.__name__ = "positive whole number" if kind is int else "positive number"  # for Parser.error
+    return read
+
+
+class Once(argparse.Action):
+    """Like the text screen, never let a second value silently replace the first one."""
+
+    def __call__(self, parser, namespace, value, option_string=None):
+        given = vars(namespace).setdefault("given", {})
+        if given.setdefault(self.dest, value) != value:
+            parser.error("%s is given twice with different values" % self.option_strings[0])
+        setattr(namespace, self.dest, value)
+
+
+class Parser(argparse.ArgumentParser):
+    def __init__(self, **options):
+        super().__init__(**options)
+        self.register("action", None, Once)
+
+    def error(self, message):
+        """One line, without unknown arguments and without values: one of them could be a key."""
+        if message.startswith("unrecognized arguments"):
+            message = "unknown arguments " + " ".join(re.findall(r"(?<!\S)--[a-z-]+", message))
+        wrong = re.match(r"argument (-[a-z/-]+): (?:invalid (positive [a-z ]*number) value|ignored )", message)
+        if wrong:  # argparse goes on with the value
+            message = "%s %s" % (wrong.group(1), "needs a %s below 1000000" % wrong.group(2) if wrong.group(2)
+                                 else "takes no value")
+        note("quantcheck endpoint: %s. Run quantcheck endpoint --help for the options." % message.strip())
+        self.exit(2)
+
+
+def build_parser():
+    parser = Parser(
+        prog="quantcheck endpoint", allow_abbrev=False,
+        description="Ask an OpenAI-compatible chat endpoint every task, save the answers and score them like "
+        "quantcheck text --answers. The endpoint hides the model file, so the run says nothing certain about which file "
+        "was checked. What the server reports about itself is saved in ANSWERS.run.json.",
+        epilog="The prompts are sent to the address in --url, through a proxy if one is set for it. After a stop, run the "
+        "same command again to continue, unless stderr says that this is not possible. Exit 2 means that the run failed "
+        "or that the text screen refused the answers. stderr says which. Exit 0 and 1 come from the text screen.")
+    parser.add_argument("--tasks", required=True, help="JSONL tasks and their rules")
+    parser.add_argument("--url", required=True, help="address of the endpoint, for example http://127.0.0.1:8080/v1")
+    parser.add_argument("--model", required=True, help="model name to ask for")
+    parser.add_argument("--save-answers", required=True, metavar="ANSWERS",
+                        help="new private JSONL file for the answers, readable by quantcheck text --answers")
+    parser.add_argument("--key-env", metavar="NAME", help="name of the environment variable that holds the API key")
+    parser.add_argument("--max-tokens", type=positive(int), default=128, help="limit for one answer (default 128). "
+                        "A model that reasons first can need far more")
+    parser.add_argument("--no-seed", action="store_true", help="leave out the seed, for a server that refuses it")
+    parser.add_argument("--timeout", type=positive(float), default=TIMEOUT, metavar="SECONDS",
+                        help="longest wait for the reply to one request (default %d)" % TIMEOUT)
+    parser.add_argument("--allow-http", action="store_true",
+                        help="allow http to another machine. The key and the prompts can then be read on the way")
+    group = parser.add_argument_group("options of the text screen, passed on as they are")
+    group.add_argument("--baseline", help="earlier --save record of an endpoint run or of saved answers")
+    group.add_argument("--min-passed", help="exit 1 below this count")
+    group.add_argument("--fail-on-regression", action="store_true", help="exit 1 on new failures")
+    group.add_argument("--save", help="new private record, for a later --baseline")
+    group.add_argument("--junit", help="new JUnit XML")
+    group.add_argument("--expect-model", help="require this exact model name in the replies")
+    return parser
+
+
+def screen_args(args):
+    found = ["--tasks=" + args.tasks, "--answers=" + args.save_answers]
+    for name in SCREEN_OPTIONS:
+        value, option = getattr(args, name), "--" + name.replace("_", "-")
+        if value is True:
+            found.append(option)
+        elif value not in (None, False):
+            found.append("%s=%s" % (option, value))
+    return found
+
+
+def check_paths(args, root, installed):
+    """Refuse paths that cannot work before anything is sent."""
+    answers = args.save_answers
+    outputs = [p for p in (answers, args.save, args.junit) if p is not None]
+    if installed and any(cli.inside(p, root.parent) for p in outputs):
+        raise EndpointError("refusing to write inside the installed package. Give an output path outside it.")
+    places = [os.path.realpath(p) for p in (*outputs, answers + ".partial", answers + ".run.json")]
+    if len(set(places)) != len(places):
+        raise EndpointError("two outputs have the same name.")
+    options = ["--tasks", args.tasks]
+    for name in ("baseline", "save", "junit"):
+        if getattr(args, name) is not None:
+            options += ["--" + name, getattr(args, name)]
+    parent = os.path.dirname(answers) or "."
+    problems = cli.text_problems(options)
+    if not os.path.isdir(parent) or not os.access(parent, os.W_OK):
+        problems.append("--save-answers: the parent folder does not exist or is not writable.")
+    if problems:
+        raise EndpointError(" ".join(problems))
+
+
+def collect(args, root, installed, state):
+    """Get every answer and write the answers file. Nothing is sent before all local checks have passed."""
+    check_paths(args, root, installed)
+    url, _ = read_url(args.url)
+    local, server_host = doctor.load(root, "intoto").is_loopback(url), urlsplit(url).hostname
+    if url.startswith("http:") and not local and not args.allow_http:
+        if server_host in ("0.0.0.0", "::"):
+            raise EndpointError("--url: %s only means that a server listens on every address. For a server on this machine "
+                                "use 127.0.0.1." % server_host)
+        raise EndpointError("--url uses http to another machine, so others could read the key and the prompts. "
+                            "Use https, or add --allow-http.")
+    server = Server(args.url, read_key(args.key_env), args.timeout, local)
+    scripts = Scripts(root)
+    if server.leaks([args.model, url, args.save_answers]):
+        raise EndpointError("the key is part of another option. Give it only in the variable of --key-env.")
+    try:
+        with open(args.tasks, "rb") as stream:
+            tasks_hash = scripts.screen.sha(stream.read())
+        tasks = scripts.screen.text_checks.load_tasks(args.tasks)
+    except ValueError as exc:
+        raise EndpointError("--tasks: %s." % exc) from None
+    try:
+        scripts.screen.label_hash(args.model)
+    except ValueError:
+        raise EndpointError("--model is not a usable name.") from None
+    reason = scripts.refuses(screen_args(args), tasks, tasks_hash, args.baseline)
+    if reason:
+        raise EndpointError("the text screen would refuse these options (%s)." % reason)
+    settings = {"tasks_sha256": tasks_hash, "url": url, "model": args.model, "temperature": 0,
+                "seed": None if args.no_seed else scripts.screen.DEFAULTS["seed"], "max_tokens": args.max_tokens,
+                "stream": False}
+    run = state["run"] = Run(args.save_answers, scripts, tasks, settings)
+    run.load()
+
+    def check_name(row):
+        if args.expect_model is not None and row["model"] != args.expect_model:
+            raise EndpointError("the replies name the model %s and not the one in --expect-model."
+                                % ascii(row["model"]), again=False)
+
+    for row in run.rows.values():
+        check_name(row)
+    if run.resumed:
+        note("quantcheck endpoint: continuing, %d of %d answers are already saved" % (len(run.rows), len(tasks)))
+    if not local:
+        note("quantcheck endpoint: %s is not this machine. The prompts of the tasks are sent there" % server.host)
+        proxy = read_proxy(url)
+        if proxy:
+            note("quantcheck endpoint: requests go through the proxy %s from your settings%s" % (proxy, (
+                ", which can read the prompts" + (" and the key" if server.key else "")) if url.startswith("http:") else ""))
+    note("quantcheck endpoint: asking %s for %d answers, one at a time, up to %g s for each"
+         % (urlsplit(url).netloc, len(tasks) - len(run.rows), args.timeout))
+
+    def read():
+        return server.facts(args.model)
+
+    facts = run.same_server(read)
+    if facts.get("remote_host"):
+        note("quantcheck endpoint: the server says that it passes this model's prompts on to " + str(facts["remote_host"]))
+    spoke = time.monotonic()
+    for number, task in enumerate(tasks, 1):
+        if task["id"] in run.rows:
+            continue
+        place = "task %d of %d" % (number, len(tasks))
+        payload = {k: settings[k] for k in ("model", "temperature", "seed", "max_tokens", "stream")
+                   if settings[k] is not None}
+        payload["messages"] = ([{"role": "system", "content": task["system"]}] if task["system"] is not None else []) + [
+            {"role": "user", "content": task["prompt"]}]
+        try:
+            row = read_reply(server, scripts, task, payload, place)
+        except EndedWithoutText:
+            run.append({"ended_without_text": number})
+            raise
+        check_name(row)
+        run.add(row, place, read)
+        if time.monotonic() - spoke >= PROGRESS and len(run.rows) < len(tasks):
+            spoke = time.monotonic()
+            note("quantcheck endpoint: %d of %d answers" % (len(run.rows), len(tasks)))
+    run.same_server(read, last=True)
+    run.finish()
+    reported = run.rows[tasks[0]["id"]]["model"]
+    shown = {"model": reported, **{k: v for k, v in run.head["server"].items() if k != "model"}}
+    if reported != args.model:
+        note("quantcheck endpoint: asked for model %s, the replies name %s" % (ascii(args.model), ascii(reported)))
+    note("quantcheck endpoint: reported by the server, not verified: " + " ".join(
+        "%s=%s" % (k, ascii(v) if isinstance(v, str) else v) for k, v in shown.items()))
+    before = run.first.keys() | run.seen.keys()  # a continued run read these before its last answer
+    for names, words in ((run.late.keys() - before, "reported only after the answers"),
+                         (run.late.keys() & before, "first reported when the run was continued, after a part of the answers")):
+        if names:
+            note("quantcheck endpoint: %s: %s" % (words, ", ".join(sorted(names)).replace("_", " ")))
+    unexplained = [str(found["task"]) for found in run.unexplained()]
+    if unexplained:
+        more = ", ".join(unexplained[:10]) + (" and %d more" % (len(unexplained) - 10) if len(unexplained) > 10 else "")
+        note("quantcheck endpoint: %d of %d answers ended without a finish reason: task %s. They count as failed (truncated). "
+             "The model may have repeated itself, or the server ended them for another reason. The values it reported are "
+             "in the .run.json file" % (len(unexplained), len(tasks), more))
+        if args.save is not None:
+            note("quantcheck endpoint: the --save record does not mark these answers. Used as a --baseline, it cannot show a "
+                 "new failure of these tasks")
+    note("quantcheck endpoint: answers saved: %d. The model file behind the endpoint was not checked" % len(tasks))
+
+
+def read_reply(server, scripts, task, payload, place):
+    body, kind = server.ask(payload, place)
+    if "event-stream" in kind.lower() or body.lstrip().startswith(b"data:"):
+        raise EndpointError("the endpoint sent a streamed reply to %s, although none was asked for." % place, again=None)
+    if "text/html" in kind.lower() or body.lstrip().startswith(b"<"):
+        raise EndpointError("the endpoint answered %s with a web page, not JSON. It can be a sign-in page. Check --url."
+                            % place, again=None)
+    try:
+        reply = scripts.screen.parse(body.decode("utf-8"))
+        if server.leaks(reply):
+            raise EndpointError("the reply to %s repeats the key, so it was not saved." % place, again=None)
+    except (ValueError, RecursionError):
+        raise EndpointError("the reply to %s cannot be read as JSON. It may be cut." % place) from None
+    reason = ended_without_text(reply)
+    if reason:
+        raise EndedWithoutText("the reply to %s cannot be used: %s." % (place, reason))
+    try:
+        return scripts.row(task, payload, reply)
+    except scripts.screen.Invalid as exc:
+        code = str(exc)
+        reason = missing_text(reply, payload) if code == "expected_assistant_text" else REASONS.get(code, code)
+    except (KeyError, IndexError, TypeError, ValueError, AttributeError, OverflowError, RecursionError):
+        reason = "it does not have the form of a chat completion"
+    raise EndpointError("the reply to %s cannot be used: %s." % (place, reason), again=None)
+
+
+def missing_text(reply, payload):
+    """Why a reply with one choice has no usable text. from_chat has one code for all of these."""
+    choice = reply["choices"][0]
+    message = choice.get("message")
+    if not isinstance(message, dict) or message.get("content") is not None:
+        return REASONS["expected_assistant_text"]
+    # vLLM sends null instead of a text if a model is still reasoning at the token limit.
+    reason = "it has reasoning but no answer" if message.get("reasoning") or message.get("reasoning_content") else \
+        REASONS["expected_assistant_text"]
+    if choice.get("finish_reason") in ("length", "max_tokens"):
+        reason += (", because it hit the limit of %d tokens first. Start again with a larger --max-tokens and a new name "
+                   "for --save-answers" % payload["max_tokens"])
+    return reason
+
+
+def main(argv, root, installed):
+    args = build_parser().parse_args(argv)
+    if root is None:
+        return cli.fail("the bundled scripts are missing. Reinstall the package.")
+    state = {}
+
+    def saved():
+        run = state.get("run")
+        if run is None or not run.rows:
+            return ""
+        return " %d of %d answers are saved in the .partial file." % (len(run.rows), len(run.tasks))
+
+    try:
+        collect(args, root, installed, state)
+    except EndpointError as exc:
+        again = " Run the same command again to continue." if exc.again and saved() else ""
+        note("quantcheck endpoint: %s%s" % (exc, "" if exc.again is False else saved() + again))
+        return 2
+    except OSError as exc:
+        note("quantcheck endpoint: cannot read or write a file (%s).%s" % (exc.strerror or type(exc).__name__, saved()))
+        return 2
+    except KeyboardInterrupt:
+        note("", "quantcheck endpoint: stopped.%s Run the same command again to continue." % saved())
+        return 130
+    finally:
+        if "run" in state:
+            state["run"].close()
+    try:
+        code = cli.run_script(root / "harness/text_screen.py", screen_args(args), "quantcheck text")
+    except SystemExit as stop:
+        code = stop.code
+    if code == 2:
+        note("quantcheck endpoint: the text screen refused the saved answers or its options. The reason is on stdout. The "
+             "answers are kept. Score them with quantcheck text --tasks TASKS --answers ANSWERS.")
+    return code

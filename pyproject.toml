@@ -1,0 +1,117 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "llm-quantcheck"
+dynamic = ["version"]
+description = "Check a quantized LLM file before release: screens, comparisons and recorded evidence"
+readme = "docs/pypi.md"
+requires-python = ">=3.9"
+# MIT for the code. The bundled smoke suite is audit data under CC BY 4.0 (see LICENSE-DATA).
+license = "MIT AND CC-BY-4.0"
+license-files = ["LICENSE", "LICENSE-DATA"]
+authors = [{name = "Aditi Patodiya"}]
+keywords = ["llm", "quantization", "gguf", "llama.cpp", "ollama", "evalplus", "testing", "in-toto"]
+classifiers = [
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Testing",
+]
+dependencies = []
+
+[project.optional-dependencies]
+# The README and the paper use this exact version.
+code = ["evalplus==0.3.1"]
+
+[project.scripts]
+quantcheck = "llm_quantcheck.cli:main"
+llm-quantcheck = "llm_quantcheck.cli:main"
+
+[project.urls]
+Repository = "https://github.com/aditi-p31/quantcheck"
+Issues = "https://github.com/aditi-p31/quantcheck/issues"
+Paper = "https://arxiv.org/abs/2609.05881"
+Archive = "https://doi.org/10.5281/zenodo.24211655"
+"Browser demo" = "https://huggingface.co/spaces/aditiPatodiya/quantcheck"
+
+[tool.hatch.version]
+path = "src/llm_quantcheck/__init__.py"
+
+[tool.hatch.build.targets.sdist]
+only-include = [
+    "src/llm_quantcheck",
+    "docs/cli.md",
+    "docs/pypi.md",
+    "CITATION.cff",
+    "smoke_suite_v1.json",
+    "harness/audit.py",
+    "harness/check_digests.py",
+    "harness/compare_fp16.py",
+    "harness/gguf_meta.py",
+    "harness/intoto.py",
+    "harness/screen_intoto.py",
+    "harness/text_checks.py",
+    "harness/text_screen.py",
+    "rerun-2026-10/scripts/score_runs.py",
+    "examples/ci/review.py",
+    "examples/digests/example.json",
+    "examples/digests/seven-tags.json",
+    "examples/intoto/qwen2.5-coder-3b-instruct-q2_K/README.md",
+    "examples/intoto/qwen2.5-coder-3b-instruct-q2_K/generations.jsonl",
+    "examples/intoto/qwen2.5-coder-3b-instruct-q2_K/run_record.json",
+    "examples/intoto/qwen2.5-coder-3b-instruct-q2_K/scored.json",
+    "examples/intoto/qwen2.5-coder-3b-instruct-q2_K/statement.json",
+    "examples/text/demo.py",
+    "examples/text/from_chat.py",
+    "examples/text/tasks.jsonl",
+    "examples/text/ci/.gitattributes",
+    "examples/text/ci/README.md",
+    "examples/text/ci/check.py",
+    "examples/text/ci/demo.py",
+    "examples/text/ci/fixed.jsonl",
+    "examples/text/ci/reference.jsonl",
+    "examples/text/ci/regression.jsonl",
+    "examples/text/ci/tasks.jsonl",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/llm_quantcheck"]
+
+# The scripts stay where they are in the repository. The wheel carries a copy with the same
+# layout, so paths relative to the repository root resolve the same way after an install.
+# List every file by name. A folder entry would also pack stray and git-ignored files.
+[tool.hatch.build.targets.wheel.force-include]
+"CITATION.cff" = "llm_quantcheck/_repo/CITATION.cff"
+"smoke_suite_v1.json" = "llm_quantcheck/_repo/smoke_suite_v1.json"
+"harness/audit.py" = "llm_quantcheck/_repo/harness/audit.py"
+"harness/check_digests.py" = "llm_quantcheck/_repo/harness/check_digests.py"
+"harness/compare_fp16.py" = "llm_quantcheck/_repo/harness/compare_fp16.py"
+"harness/gguf_meta.py" = "llm_quantcheck/_repo/harness/gguf_meta.py"
+"harness/intoto.py" = "llm_quantcheck/_repo/harness/intoto.py"
+"harness/screen_intoto.py" = "llm_quantcheck/_repo/harness/screen_intoto.py"
+"harness/text_checks.py" = "llm_quantcheck/_repo/harness/text_checks.py"
+"harness/text_screen.py" = "llm_quantcheck/_repo/harness/text_screen.py"
+"rerun-2026-10/scripts/score_runs.py" = "llm_quantcheck/_repo/rerun-2026-10/scripts/score_runs.py"
+"examples/ci/review.py" = "llm_quantcheck/_repo/examples/ci/review.py"
+"examples/digests/example.json" = "llm_quantcheck/_repo/examples/digests/example.json"
+"examples/digests/seven-tags.json" = "llm_quantcheck/_repo/examples/digests/seven-tags.json"
+"examples/intoto/qwen2.5-coder-3b-instruct-q2_K/README.md" = "llm_quantcheck/_repo/examples/intoto/qwen2.5-coder-3b-instruct-q2_K/README.md"
+"examples/intoto/qwen2.5-coder-3b-instruct-q2_K/generations.jsonl" = "llm_quantcheck/_repo/examples/intoto/qwen2.5-coder-3b-instruct-q2_K/generations.jsonl"
+"examples/intoto/qwen2.5-coder-3b-instruct-q2_K/run_record.json" = "llm_quantcheck/_repo/examples/intoto/qwen2.5-coder-3b-instruct-q2_K/run_record.json"
+"examples/intoto/qwen2.5-coder-3b-instruct-q2_K/scored.json" = "llm_quantcheck/_repo/examples/intoto/qwen2.5-coder-3b-instruct-q2_K/scored.json"
+"examples/intoto/qwen2.5-coder-3b-instruct-q2_K/statement.json" = "llm_quantcheck/_repo/examples/intoto/qwen2.5-coder-3b-instruct-q2_K/statement.json"
+"examples/text/demo.py" = "llm_quantcheck/_repo/examples/text/demo.py"
+"examples/text/from_chat.py" = "llm_quantcheck/_repo/examples/text/from_chat.py"
+"examples/text/tasks.jsonl" = "llm_quantcheck/_repo/examples/text/tasks.jsonl"
+"examples/text/ci/.gitattributes" = "llm_quantcheck/_repo/examples/text/ci/.gitattributes"
+"examples/text/ci/README.md" = "llm_quantcheck/_repo/examples/text/ci/README.md"
+"examples/text/ci/check.py" = "llm_quantcheck/_repo/examples/text/ci/check.py"
+"examples/text/ci/demo.py" = "llm_quantcheck/_repo/examples/text/ci/demo.py"
+"examples/text/ci/fixed.jsonl" = "llm_quantcheck/_repo/examples/text/ci/fixed.jsonl"
+"examples/text/ci/reference.jsonl" = "llm_quantcheck/_repo/examples/text/ci/reference.jsonl"
+"examples/text/ci/regression.jsonl" = "llm_quantcheck/_repo/examples/text/ci/regression.jsonl"
+"examples/text/ci/tasks.jsonl" = "llm_quantcheck/_repo/examples/text/ci/tasks.jsonl"

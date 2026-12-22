@@ -1,0 +1,4 @@
+# Records are checked by digest, so a checkout must have the same line endings on every system.
+* text=auto eol=lf
+# This data file was committed with CRLF. Keep its bytes.
+rerun-2026-10/miss_audit/bounds.csv -text

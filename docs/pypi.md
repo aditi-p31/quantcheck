@@ -1,0 +1,53 @@
+# QuantCheck
+
+Check a quantized LLM file before you release it. QuantCheck compares saved answers with your
+own tasks, compares a GGUF build with a full-precision reference, runs a small code screen and
+verifies saved records offline.
+
+## Install
+
+Python 3.9 or newer, no other packages.
+
+```sh
+pip install llm-quantcheck
+quantcheck demo      # offline example, no model needed
+quantcheck doctor    # what is ready on this machine
+```
+
+With pipx: `pipx install llm-quantcheck`.
+With uv: `uvx llm-quantcheck demo`.
+
+The package name is `llm-quantcheck`. The PyPI package named `quantcheck` is a different project.
+
+## Sub-commands
+
+| Command | What it does | Needs |
+|---|---|---|
+| `quantcheck demo` | run an offline demo: `text` (default), `code` or `ci` | nothing |
+| `quantcheck verify` | check a saved code screen record folder | nothing |
+| `quantcheck digests` | compare saved model digests with seven historical records | nothing |
+| `quantcheck text --answers` | check saved answers against your own tasks | nothing |
+| `quantcheck text --model` | run your own tasks on one local GGUF | llama.cpp |
+| `quantcheck endpoint` | ask a running server your own tasks and check the answers | an OpenAI-compatible server |
+| `quantcheck convert-chat` | turn saved chat requests and replies into an answers file | nothing |
+| `quantcheck check-exports` | CI job: compare a candidate export with a reference | QC_ settings, see `--help` |
+| `quantcheck review` | CI job: turn one check into a pass or hold decision with a receipt | QC_ settings, see `--help` |
+| `quantcheck compare` | compare GGUF builds with a full-precision reference | llama.cpp |
+| `quantcheck hub ls`, `quantcheck fetch` | list or download GGUF files on the Hugging Face Hub | a network connection |
+| `quantcheck screen` | run the 15-task code screen on one Ollama tag | Ollama and EvalPlus, on macOS or Linux |
+| `quantcheck doctor` | show what is installed and which sub-commands are ready | nothing |
+
+`compare` and `text --model` also take a file on the Hugging Face Hub, as `hf:OWNER/REPO/FILE.gguf`.
+`endpoint` checks the answers of a server and records what it reports about itself. It cannot verify the model file behind it.
+
+The code screen runs programs written by a model. Use a test machine or container without
+private files or credentials.
+
+## More
+
+- [Command guide](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli.md)
+- [Check your own answers](https://github.com/aditi-p31/quantcheck/blob/main/examples/text/README.md)
+- [CI example](https://github.com/aditi-p31/quantcheck/blob/main/examples/ci/README.md)
+- [Full README](https://github.com/aditi-p31/quantcheck/blob/main/README.md)
+- [Paper](https://arxiv.org/abs/2609.05881)
+- [Browser demo](https://huggingface.co/spaces/aditiPatodiya/quantcheck)

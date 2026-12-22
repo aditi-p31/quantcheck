@@ -1,0 +1,34 @@
+{
+ "ollama": {
+  "about": "Two raw replies of Ollama's OpenAI-compatible address, saved on 2026-12-21 on macOS. The tasks es-handoff and deduplicate of examples/text/tasks.jsonl were asked one after the other on a newly started server, with temperature 0, seed 42 and max_tokens 128. The content is made up.",
+  "date": "2026-12-21",
+  "ollama_version": "0.32.6",
+  "model": "qwen2.5-coder:0.5b-instruct-q4_K_M",
+  "model_digest": "4ff64a7f502a08b7616edb8ca0a79eb1853fc363d842b7df4b46915d11a3fb09",
+  "replies": {
+   "es-handoff": "{\"id\":\"chatcmpl-1\",\"object\":\"chat.completion\",\"created\":1797906833,\"model\":\"qwen2.5-coder:0.5b-instruct-q4_K_M\",\"system_fingerprint\":\"fp_ollama\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Turno: 12:00 PM\\nPuerta: B12\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":104,\"completion_tokens\":18,\"total_tokens\":122}}\n",
+   "deduplicate": "{\"id\":\"chatcmpl-142\",\"object\":\"chat.completion\",\"created\":1797906833,\"model\":\"qwen2.5-coder:0.5b-instruct-q4_K_M\",\"system_fingerprint\":\"fp_ollama\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"oak pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine\"},\"finish_reason\":null}],\"usage\":{\"prompt_tokens\":0,\"completion_tokens\":0,\"total_tokens\":0}}\n"
+  }
+ },
+ "ollama-0.40.25": {
+  "about": "Two raw replies of Ollama's OpenAI-compatible address to the task deduplicate of examples/text/tasks.jsonl, saved on 2026-12-21 on macOS. The server was newly started and had answered es-handoff before. The same request was sent twice in a row, with temperature 0, seed 42 and max_tokens 128. The first try got HTTP 500, the second one a finished answer. The digest is what this version reported for the model in a run on the same day.",
+  "date": "2026-12-21",
+  "ollama_version": "0.40.25",
+  "model": "qwen2.5-coder:0.5b-instruct-q4_K_M",
+  "model_digest": "4ff64a7f502a08b7616edb8ca0a79eb1853fc363d842b7df4b46915d11a3fb09",
+  "first_try": {
+   "status": 500,
+   "body": "{\"error\":{\"message\":\"prediction aborted, token repeat limit reached\",\"type\":\"api_error\",\"param\":null,\"code\":null}}\n"
+  },
+  "second_try": {
+   "status": 200,
+   "body": "{\"id\":\"chatcmpl-WBEJHC5VWWFNYM6Z5QFUXSUUOU\",\"object\":\"chat.completion\",\"created\":1797909541,\"model\":\"qwen2.5-coder:0.5b-instruct-q4_K_M\",\"system_fingerprint\":\"fp_ollama\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"oak\\nelm\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":64,\"prompt_tokens_details\":{\"cached_tokens\":63},\"completion_tokens\":5,\"total_tokens\":69}}\n"
+  }
+ },
+ "llama.cpp": {
+  "about": "Not a capture. Written by hand in the form that tools/server/server-task.cpp of llama.cpp b10434 gives a chat reply. It stands for the run of 2026-12-21 in which the same task ran to the token limit. The word count, the id and the token counts are made up.",
+  "replies": {
+   "deduplicate": "{\"choices\":[{\"finish_reason\":\"length\",\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"oak pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine pine\"}}],\"created\":1797906000,\"model\":\"qwen2.5-coder:0.5b-instruct-q4_K_M\",\"system_fingerprint\":\"b10434-7e4c0a968\",\"object\":\"chat.completion\",\"usage\":{\"completion_tokens\":128,\"prompt_tokens\":64,\"total_tokens\":192},\"id\":\"chatcmpl-made-up\"}"
+  }
+ }
+}
