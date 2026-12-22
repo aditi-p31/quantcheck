@@ -222,6 +222,64 @@ class FetchTests(HubCase):
             self.assertEqual(json.loads(facts.read_text())["sha256"], digest(F16))
         self.assertEqual(len(self.downloads()), count)
 
+    def test_each_damaged_field_of_the_facts_is_a_cache_miss(self):
+        """The Hub is asked again, the bytes are checked against its values, and the facts are written anew."""
+        spec = "hf:maker/model/m-f16.gguf@" + COMMIT
+        self.call("fetch", spec)
+        path = self.cache / self.folder / "m-f16.gguf.json"
+        good = json.loads(path.read_text())
+        wrong = {"schema": "quantcheck.hub.v0", "repository": "maker/other", "file": "sub/m-q2_k.gguf", "commit": OTHER,
+                 "size": len(F16) + 1, "sha256": digest(Q2), "fetched_utc": "today checked_against=hub",
+                 "requested_revision": "a b"}
+        self.assertEqual(wrong.keys(), good.keys())
+        cases = [({k: v for k, v in good.items() if k != key}, key) for key in good]
+        cases += [(dict(good, **{key: value}), key) for key in good for value in (None, 7, [], {}, True, "", wrong[key])]
+        for facts, key in cases:
+            with self.subTest(key=key, value=facts.get(key, "missing")):
+                path.write_text(json.dumps(facts))
+                code, _, err = self.call("fetch", spec)
+                self.assertEqual(code, 0, err)
+                self.assertIn("checked_against=hub\n", err)
+                self.assertRegex(json.loads(path.read_text())["fetched_utc"], hub.TIME)
+        self.assertEqual(len(self.downloads()), 1)
+        path.write_bytes(b"")
+        self.assertIn("checked_against=hub\n", self.call("fetch", spec)[2])
+        self.assertIn("checked_against=saved_record\n", self.call("fetch", spec)[2])
+        model = path.with_name("m-f16.gguf")
+        model.write_bytes(F16[:-1])
+        self.assertIn("was changed, so it is fetched again", self.call("fetch", spec)[2])
+        self.assertEqual((model.read_bytes(), len(self.downloads())), (F16, 2))
+
+    def test_a_full_commit_must_be_the_commit_that_the_hub_returns(self):
+        spec = "hf:maker/model/m-f16.gguf@"
+        self.fake.commits[COMMIT] = self.fake.commits[COMMIT.upper()] = OTHER
+        for pin in (COMMIT, COMMIT.upper()):
+            for args in (("fetch", spec + pin), ("hub", "ls", "hf:maker/model@" + pin)):
+                self.assertIn("the request for commit %s of maker/model with another commit, %s. Nothing was downloaded."
+                              % (pin, OTHER), self.refused(*args))
+        self.assertEqual([r[0] for r in self.fake.front.seen if "/revision/" not in r[0]], [])  # no list and no file
+        self.assertFalse(self.cache.exists())
+        self.fake.commits[COMMIT.upper()] = COMMIT
+        self.assertEqual((self.call("fetch", spec + COMMIT.upper())[0], self.models()), (0, [self.folder + "/m-f16.gguf"]))
+        # Everything else is a name. The line on stderr shows the commit that it became.
+        for name in (COMMIT[:7], COMMIT[:39], COMMIT + "0"):
+            self.fake.commits[name] = OTHER
+            code, _, err = self.call("fetch", spec + name)
+            self.assertEqual(code, 0, err)
+            self.assertIn("requested_revision=%s commit=%s " % (name, OTHER), err)
+
+    def test_a_commit_or_checksum_of_another_type(self):
+        spec = "hf:maker/model/m-f16.gguf@"
+        for commit in ("", COMMIT[:39], COMMIT + "0", COMMIT.upper(), COMMIT + "\n", None, True, [COMMIT], int("1" * 40)):
+            self.fake.commits.update({"main": commit, COMMIT: commit})
+            for revision in ("main", COMMIT):
+                self.assertIn("the Hub gave no usable commit for maker/model", self.refused("fetch", spec + revision))
+        self.fake.commits["main"] = COMMIT
+        self.fake.rows["m-f16.gguf"] = {"type": "file", "path": "m-f16.gguf", "size": len(F16), "oid": "0" * 40,
+                                        "lfs": {"oid": int("1" * 64), "size": len(F16)}}
+        self.assertIn("lists no SHA-256 for m-f16.gguf", self.refused("fetch", spec + "main"))
+        self.assertEqual(self.downloads(), [])
+
     def test_cut_connection_is_continued(self):
         self.fake.cuts = [1000, 2000]
         code, _, err = self.call("fetch", "hf:maker/model/m-f16.gguf")
@@ -273,6 +331,17 @@ class FetchTests(HubCase):
         for suffix in (".part", ".json.part"):
             (self.work / suffix).write_text("precious")
             (folder / ("m-f16.gguf" + suffix)).symlink_to(self.work / suffix)
+        self.assertEqual(self.call("fetch", "hf:maker/model/m-f16.gguf")[0], 0)
+        self.assertEqual([(self.work / s).read_text() for s in (".part", ".json.part")], ["precious"] * 2)
+        self.assertEqual((folder / "m-f16.gguf").read_bytes(), F16)
+
+    @unittest.skipIf(os.name == "nt", "looks at the links of the file system")
+    def test_a_partial_file_that_is_also_another_file_is_not_written_to(self):
+        folder = self.cache / self.folder
+        folder.mkdir(parents=True)
+        for suffix in (".part", ".json.part"):
+            (self.work / suffix).write_text("precious")
+            os.link(self.work / suffix, folder / ("m-f16.gguf" + suffix))
         self.assertEqual(self.call("fetch", "hf:maker/model/m-f16.gguf")[0], 0)
         self.assertEqual([(self.work / s).read_text() for s in (".part", ".json.part")], ["precious"] * 2)
         self.assertEqual((folder / "m-f16.gguf").read_bytes(), F16)
@@ -470,6 +539,16 @@ class FetchTests(HubCase):
     def test_same_file_twice_is_downloaded_once(self):
         self.assertEqual(self.call("fetch", "hf:maker/model/m-f16.gguf", "hf:maker/model/m-f16.gguf@" + COMMIT)[0], 0)
         self.assertEqual(len(self.downloads()), 1)
+
+    def test_same_file_twice_needs_its_space_once(self):
+        specs = ["hf:maker/model/m-f16.gguf" + revision for revision in ("", "@main", "@" + COMMIT)]
+        with mock.patch.object(hub, "free_space", return_value=len(F16) - 1):
+            self.assertIn("not enough disk space: 10.2 KB to download", self.refused("fetch", *specs))
+        self.assertEqual(self.downloads(), [])
+        said = []
+        with mock.patch.object(hub, "free_space", return_value=len(F16)), contextlib.redirect_stderr(io.StringIO()):
+            hub.fetch(specs, tell=said.append)
+        self.assertEqual((said, len(self.downloads())), (["quantcheck hub: downloading 1 of 1 model files, 10.2 KB"], 1))
 
     def test_two_processes_take_turns(self):
         waiting = threading.Event()

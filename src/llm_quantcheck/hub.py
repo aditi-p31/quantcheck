@@ -46,6 +46,7 @@ WINDOWS_NAMES = re.compile(r"(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])\s*(\..*)?")
 REVISION = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/+-]{0,199}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 SHA256 = re.compile(r"[0-9a-f]{64}")
+TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 HIDDEN = "*" * 64  # what the Hub lists for a gated file if the reader has no access
 # The pattern llama.cpp uses to find the other parts of a model.
 SPLIT = re.compile(r"(.*)-([0-9]{5})-of-([0-9]{5})\.gguf")
@@ -270,14 +271,18 @@ class Hub:
         return data, read_address(url, following.group(1))[0] if following else None
 
     def resolve(self, spec):
-        """Return (current repository name, commit id) for a branch, tag or commit."""
+        """Return (current repository name, commit id) for a branch, tag or commit. A full commit id must stay as it is."""
         key = spec.repository, spec.revision
         if key not in self.revisions:
             data, _ = self.json("%s/api/models/%s/revision/%s" % (ENDPOINT, spec.repository, quote(spec.revision, safe="")),
                                 spec)
             name, commit = (data.get("id"), data.get("sha")) if isinstance(data, dict) else (None, None)
-            if not isinstance(name, str) or not safe_repository(name) or not COMMIT.fullmatch(str(commit)):
+            if (not isinstance(name, str) or not safe_repository(name) or not isinstance(commit, str)
+                    or not COMMIT.fullmatch(commit)):
                 raise HubError("the Hub gave no usable commit for %s." % spec.repository)
+            if COMMIT.fullmatch(spec.revision.lower()) and spec.revision.lower() != commit:
+                raise HubError("the Hub answered the request for commit %s of %s with another commit, %s. Nothing was "
+                               "downloaded." % (spec.revision, spec.repository, commit))
             self.revisions[key] = name, commit
         return self.revisions[key]
 
@@ -295,7 +300,7 @@ class Hub:
                     if row.get("type") == "file" and name.lower().endswith(".gguf"):
                         # "oid" is a SHA-256 only inside "lfs". The outer one is a git id.
                         digest = lfs.get("oid")
-                        if digest != HIDDEN and not SHA256.fullmatch(str(digest)):
+                        if digest != HIDDEN and not (isinstance(digest, str) and SHA256.fullmatch(digest)):
                             digest = None
                         size = lfs.get("size") if digest else row.get("size")
                         if type(size) is not int or size < 0:
@@ -313,7 +318,7 @@ class Hub:
         spec = Spec(item["repository"], item["file"], item["commit"])
         best, failures = -1, 0
         while True:
-            if os.path.islink(part):  # writing would change the file that the link names
+            if linked(part):  # writing would change the other file
                 os.unlink(part)
             done = os.path.getsize(part) if os.path.exists(part) else 0
             if done > size:
@@ -359,6 +364,11 @@ class Hub:
                             progress(done, size)
 
 
+def linked(path):
+    """True if the content of this file also has another name, through a link of any kind."""
+    return os.path.lexists(path) and (os.path.islink(path) or os.stat(path).st_nlink > 1)
+
+
 def progress(done, size):
     if sys.stderr is not None and sys.stderr.isatty():
         with contextlib.suppress(OSError):
@@ -379,13 +389,16 @@ def cached_path(cache, repository, commit, file, twin=False):
 
 
 def read_facts(path):
-    """The JSON file next to a cached file, or None if it is missing or damaged."""
+    """The JSON file next to a cached file, or None if it or one of its fields is missing or not usable."""
     try:
         with open(path + ".json", encoding="utf-8") as stream:
             facts = json.load(stream)
-        good = facts["schema"] == SCHEMA and type(facts["size"]) is int and SHA256.fullmatch(facts["sha256"])
-        return facts if good and isinstance(facts["fetched_utc"], str) else None
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        good = (facts["schema"] == SCHEMA and type(facts["size"]) is int and SHA256.fullmatch(facts["sha256"])
+                and COMMIT.fullmatch(facts["commit"]) and TIME.fullmatch(facts["fetched_utc"])
+                and REVISION.fullmatch(facts["requested_revision"]) and safe_repository(facts["repository"])
+                and safe_file(facts["file"]))
+        return facts if good else None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None
 
 
@@ -393,7 +406,7 @@ def write_facts(item):
     facts = {"schema": SCHEMA, "requested_revision": item["requested_revision"], "fetched_utc": item["fetched_utc"],
              **{k: item[k] for k in FACTS}}
     pending = item["path"] + ".json.part"
-    if os.path.islink(pending):
+    if linked(pending):
         os.unlink(pending)
     with open(pending, "w", encoding="utf-8", newline="\n") as stream:
         stream.write(json.dumps(facts, indent=2, sort_keys=True) + "\n")
@@ -514,7 +527,6 @@ def get(hub, item):
 
 def check_room(cache, groups, max_size):
     """Refuse before the first byte if a model is over the limit or the files would fill the disk."""
-    need = 0
     for items in groups:
         size = sum(i["size"] for i in items)
         if size > max_size:
@@ -522,10 +534,10 @@ def check_room(cache, groups, max_size):
             raise HubError("%s has %s, more than the limit of %s. To allow it, run quantcheck fetch --max-size %dG %s "
                            "first." % (first["file"], show_size(size), show_size(max_size), -(-size // 10**9),
                                        shlex.quote("hf:%s/%s@%s" % (first["repository"], first["file"], first["commit"]))))
-        for item in items:
-            part = item["path"] + ".part"
-            need += max(0, item["size"] - (os.path.getsize(part) if os.path.isfile(part) and not os.path.islink(part)
-                                           else 0))
+    need = 0
+    for path, size in {i["path"]: i["size"] for items in groups for i in items}.items():  # two inputs can be one file
+        part = path + ".part"
+        need += max(0, size - (os.path.getsize(part) if os.path.isfile(part) and not linked(part) else 0))
     free = free_space(cache)
     if free < need + MARGIN:
         raise HubError("not enough disk space: %s to download and %s to keep free, but the disk of the cache folder "
@@ -562,11 +574,13 @@ def fetch(texts, max_size=MAX_SIZE, single=False, tell=None):
                 missing = [[i for i in items if not is_cached(i)] for items, ready in located if not ready]
                 check_room(cache, [items for items in missing if items], max_size)
                 queue = [i for items in missing for i in items]
-                for number, item in enumerate(queue, 1):
+                number, count = 0, len({i["path"] for i in queue})
+                for item in queue:
                     if not is_cached(item):  # two inputs can name the same file
+                        number += 1
                         if tell:
                             tell("quantcheck hub: downloading %d of %d model files, %s"
-                                 % (number, len(queue), show_size(item["size"])))
+                                 % (number, count, show_size(item["size"])))
                         get(hub, item)
         check_distinct(i for items in groups for i in items)
     except OSError as exc:
