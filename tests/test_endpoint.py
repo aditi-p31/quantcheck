@@ -272,7 +272,7 @@ class FailureTests(EndpointCase):
         self.assertNotIn("refund", line)
         self.assertEqual(self.fake.count, 4)
         self.always(400, data={"error": "Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead."})
-        self.assertIn("asks for max_completion_tokens, which this command does not send", self.refused())
+        self.assertIn("asks for max_completion_tokens: --max-tokens-field max_completion_tokens.", self.refused())
         self.assertEqual(list(self.files()), ["tasks.jsonl"])
 
     def test_429_then_success(self):

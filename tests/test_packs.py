@@ -97,6 +97,14 @@ class ContentTests(PackCase):
             self.assertFalse(b"\r" in packs.path(name).read_bytes())
         self.assertTrue(15 <= len(self.tasks("smoke")) <= 25 and 10 <= len(self.tasks("format")) <= 15)
 
+    def test_the_default_limit_is_80_percent_of_smoke(self):
+        about = packs.about()["packs"]
+        self.assertEqual(about["smoke"]["default_min_passed"], len(self.tasks("smoke")) * 80 // 100)
+        self.assertIsNone(about["format"]["default_min_passed"])
+
+    def test_three_smoke_tasks_have_a_system_message(self):
+        self.assertEqual([t["id"] for t in self.tasks("smoke") if t.get("system")], ["own-name", "shop-address", "last-word"])
+
     def test_no_prompt_is_in_another_task_file_of_this_repository(self):
         others = (ROOT / "examples/text/tasks.jsonl").read_text(encoding="utf-8")
         others += (ROOT / "smoke_suite_v1.json").read_text(encoding="utf-8")
@@ -113,9 +121,23 @@ class CommandTests(PackCase):
             digest = hashlib.sha256(packs.path(name).read_bytes()).hexdigest()
             self.assertIn("%s: " % name, out)
             self.assertIn("sha256    " + digest, out)
-        self.assertIn("not yet tested on real models", out)
+        self.assertIn("Version 2 has not been run on a real model yet.", out)
+        self.assertIn("version   2\n", out)
+        self.assertIn("17 of 22 in quantcheck quick", out)
+        self.assertIn("a low count on this pack is not a sign of a defect", out)
+        self.assertNotIn("health", out)
         found = json.loads(self.call("packs", "--json")[1])
-        self.assertEqual({n: p["count"] for n, p in found["packs"].items()}, {"smoke": 20, "format": 12})
+        self.assertEqual({n: p["count"] for n, p in found["packs"].items()}, {"smoke": 22, "format": 12})
+        self.assertEqual({n: p["version"] for n, p in found["packs"].items()}, {"smoke": 2, "format": 1})
+
+    def test_the_guides_agree_with_the_packs(self):
+        """No old sentence about packs that were never run, and the task count of the command guide is the real one."""
+        for path in [*(ROOT / "docs").glob("*.md"), *(ROOT / "src/llm_quantcheck").glob("*.py")]:
+            text = " ".join(path.read_text(encoding="utf-8").split())
+            for words in ("not yet with a real model", "what each pack looks for", "what every task looks for", "20 bundled tasks"):
+                self.assertNotIn(words, text, path.name)
+        guide = (ROOT / "docs/cli.md").read_text(encoding="utf-8")
+        self.assertIn("asks a model on a running server %d bundled tasks" % len(self.tasks("smoke")), guide)
 
     def test_show(self):
         for name in ("smoke", "builtin:smoke"):
@@ -126,12 +148,12 @@ class CommandTests(PackCase):
     def test_builtin_names_in_text_and_card(self):
         answers, record = self.work / "a.jsonl", self.work / "r.json"
         answers.write_bytes(lines(self.tasks("smoke"), lambda t: (PERFECT["smoke"][t["id"]], "stop")))
-        code, out, err = self.call("text", "--tasks", "builtin:smoke", "--answers", answers, "--save", record, "--min-passed", 20)
-        self.assertEqual((code, json.loads(out)["passed"]), (0, 20), err)
-        self.assertIn("20 of 20", self.call("card", "--tasks=builtin:smoke", record)[1])
+        code, out, err = self.call("text", "--tasks", "builtin:smoke", "--answers", answers, "--save", record, "--min-passed", 22)
+        self.assertEqual((code, json.loads(out)["passed"]), (0, 22), err)
+        self.assertIn("22 of 22", self.call("card", "--tasks=builtin:smoke", record)[1])
         code, out, err = self.call("text", "--tasks", "builtin:nope", "--answers", answers)
         self.assertEqual((code, out), (2, ""))
-        self.assertIn("unknown pack 'nope'", err)
+        self.assertIn("unknown pack. The packs are smoke and format.", err)
 
     @unittest.skipIf(os.name == "nt", "a file name cannot hold a colon on Windows")
     def test_an_own_file_is_never_shadowed(self):

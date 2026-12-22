@@ -10,7 +10,7 @@ from llm_quantcheck.cli import PACKAGE, fail
 FOLDER = PACKAGE / "task_packs"
 PREFIX = "builtin:"
 GUIDE = "https://github.com/aditi-p31/quantcheck/blob/main/docs/packs.md"
-NOT_TRIED = "The expectation that a healthy small model passes the smoke pack is not yet tested on real models."
+RECORDS = "A record belongs to one SHA-256 of a pack. Records of two versions of a pack cannot be compared."
 
 
 class PackError(Exception):
@@ -18,14 +18,15 @@ class PackError(Exception):
 
 
 def about():
-    """packs.json: the failure kinds, and for each pack what every task looks for."""
+    """packs.json: the failure kinds, and for each pack what every task was written to find."""
     return json.loads((FOLDER / "packs.json").read_text(encoding="utf-8"))
 
 
 def path(name):
     known = about()["packs"]
     if name not in known:
-        raise PackError("unknown pack %s. The packs are %s." % (ascii(name), " and ".join(known)))
+        # The name is not repeated, because people paste a key into the wrong option.
+        raise PackError("unknown pack. The packs are %s." % " and ".join(known))
     return FOLDER / (name + ".jsonl")
 
 
@@ -62,11 +63,15 @@ def listing():
     known, lines = about(), []
     for name, pack in known["packs"].items():
         kinds = dict.fromkeys(kind for kinds in pack["tasks"].values() for kind in kinds)
-        lines += ["%s: %s" % (name, pack["title"]), "  tasks     %d" % len(pack["tasks"]), "  sha256    " + sha256(name),
-                  "  use       --tasks %s%s" % (PREFIX, name), "  looks for"]
+        lines += ["%s: %s" % (name, pack["title"]), "  version   %d" % pack["version"],
+                  "  tasks     %d" % len(pack["tasks"]), "  sha256    " + sha256(name),
+                  "  limit     " + ("%d of %d in quantcheck quick, unless you give another" % (
+                      pack["default_min_passed"], len(pack["tasks"])) if pack["default_min_passed"] else "none by default"),
+                  "  use       --tasks %s%s" % (PREFIX, name), "  written to find"]
         lines += ["    %-20s %s" % (kind, known["kinds"][kind]) for kind in kinds]
-        lines += ["  does not show %s." % pack["does_not_show"], ""]
-    return lines + [NOT_TRIED, "Guide: " + GUIDE]
+        lines += ["  does not show %s." % pack["does_not_show"], "  real runs"]
+        lines += ["    " + line for line in pack["evidence"]] + [""]
+    return lines + [RECORDS, "Guide: " + GUIDE]
 
 
 def main(argv):

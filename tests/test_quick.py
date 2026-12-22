@@ -14,7 +14,8 @@ import xml.etree.ElementTree as ET
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path[:0] = [str(HERE), str(ROOT / "src")]
-from llm_quantcheck import card, cli, doctor, endpoint, quick, outcome  # noqa: E402
+import test_signs  # noqa: E402
+from llm_quantcheck import card, cli, doctor, endpoint, quick, outcome, signs  # noqa: E402
 from pack_answers import PERFECT  # noqa: E402
 from pack_server import DEMO, PackServer, all_but, broken, good  # noqa: E402
 
@@ -68,8 +69,8 @@ class RunTests(QuickCase):
         server = self.serve({"tiny": good})
         code, out, err = self.call("--base-url", server.url, "--model", "tiny", "--out-dir", "out")
         self.assertEqual(code, 0, err)
-        self.assertTrue(out.startswith("Measured: 20 of 20 tasks passed (pack smoke).\n"))
-        self.assertIn("at least 20 of 20 tasks must pass (the default of this pack", out)
+        self.assertTrue(out.startswith("Measured: 22 of 22 tasks passed (pack smoke version 2).\n"))
+        self.assertIn("at least 17 of 22 tasks must pass (the default of this pack", out)
         self.assertIn("With these limits the result is within_limits.", out)
         self.assertNotIn("Failed tasks", out)
         for words in ("quantcheck compare --help", "quantcheck screen --help", "quantcheck sweep --help",
@@ -85,8 +86,10 @@ class RunTests(QuickCase):
         server = self.serve({"tiny": broken})
         code, out, err = self.call("--base-url", server.url, "--model", "tiny", "--out-dir", "out")
         self.assertEqual(code, 1, err)
-        self.assertRegex(out.splitlines()[0], r"^Measured: \d+ of 20 tasks passed \(pack smoke\)\.$")
-        self.assertRegex(out, r"  fruit-color +failed rules: .*looks for: empty_answer, garbled_text, repetition")
+        self.assertRegex(out.splitlines()[0], r"^Measured: \d+ of 22 tasks passed \(pack smoke version 2\)\.$")
+        self.assertRegex(out, r"  fruit-color +failed rules: excludes\n")
+        self.assertNotIn("written to find", out)
+        self.assertNotIn("empty_answer, garbled_text", out)
         before_limits = out.split("Limits:")[0]
         self.assertNotIn("prompt:", out)
         for word in ("flagged", "within_limits", "**"):
@@ -97,16 +100,18 @@ class RunTests(QuickCase):
     def test_limits(self):
         server = self.serve({"tiny": all_but("small-sum")})
         ask = ("--base-url", server.url, "--model", "tiny")
-        self.assertEqual(self.call(*ask, "--out-dir", "a")[0], 1)
-        code, out, _ = self.call(*ask, "--out-dir", "b", "--min-passed", 19)
+        self.assertEqual(self.call(*ask, "--out-dir", "a")[0], 0)
+        self.assertEqual(self.call(*ask, "--out-dir", "a2", "--min-passed", 22)[0], 1)
+        code, out, _ = self.call(*ask, "--out-dir", "b", "--min-passed", 21)
         self.assertEqual(code, 0)
-        self.assertIn("at least 19 of 20 tasks must pass (from the options)", out)
+        self.assertIn("at least 21 of 22 tasks must pass (from the options)", out)
         code, out, _ = self.call(*ask, "--out-dir", "e", "--show-answers")
-        self.assertIn("      prompt: 'What is 6 plus 7? Reply with the number only.'\n      answer: 'I cannot say.'\n", out)
+        self.assertIn("      prompt: 'What is 6 plus 7? Reply with the number in digits only.'\n      answer: 'I cannot say.'\n"
+                      "      this task was written to find, whatever its answer was: arithmetic\n", out)
         code, out, _ = self.call(*ask, "--out-dir", "c", "--pack", "format")
         self.assertEqual(code, 0)
         self.assertIn("Limits: none given", out)
-        for wrong in ("0", "21", "x"):
+        for wrong in ("0", "23", "x"):
             count = server.chats()
             code, out, err = self.call(*ask, "--out-dir", "d", "--min-passed", wrong)
             self.assertEqual((code, out, err.count("\n")), (2, "", 1), err)
@@ -131,7 +136,9 @@ class RunTests(QuickCase):
         code, _, err = self.call(*ask, "new", "--out-dir", "x", "--pack", "format", *base)
         self.assertEqual((code, server.chats()), (2, count))
         self.assertIn("different_suite_or_grader", err)
-        self.assertEqual(self.call(*ask, "new", "--out-dir", "x", "--baseline", "none.json")[0], 2)
+        self.assertIn("this record is about another task file, another version of the pack or another grader", err)
+        self.assertIn("Ask the old build again", err)
+        self.assertIn("quick: --baseline: file not found.", self.call(*ask, "new", "--out-dir", "x", "--baseline", "none.json")[2])
         with mock.patch.object(outcome, "needs_llama", return_value=None):
             self.assertIn("cannot be compared", self.call("--gguf", "a.gguf", "--out-dir", "x", *base)[2])
         server.models["mute"] = lambda task, answer: ("", "stop")
@@ -168,16 +175,17 @@ class RunTests(QuickCase):
         server = self.serve({"r:think": lambda task, answer: ("", "length"), "mute": lambda task, answer: ("", "stop")})
         code, out, _ = self.call("--base-url", server.url, "--model", "r:think", "--out-dir", "out")
         self.assertEqual(code, 1)
-        self.assertIn("\nNote: 20 of the failed tasks hit the limit of 96 tokens and gave no text. A model that reasons first can "
+        self.assertIn("\nNote: 22 of the failed tasks hit the limit of 96 tokens and gave no text. A model that reasons first can "
                       "do this and still work. Try a larger --max-tokens with a new --out-dir.\n", out)
         self.assertNotIn("Note:", self.call("--base-url", server.url, "--model", "mute", "--out-dir", "mute")[1])
 
-    def test_the_default_limit_is_called_untried(self):
+    def test_the_evidence_behind_the_default_limit_is_printed(self):
         server = self.serve({"tiny": all_but("small-sum")})
         ask = ("--base-url", server.url, "--model", "tiny", "--out-dir")
-        words = "This default is a guess. The expectation that a healthy small model passes the smoke pack is not yet tested"
+        words = "Two builds of one family are too few to call this limit settled. Version 2 has not been run on a real model yet."
         self.assertIn(words, self.call(*ask, "a")[1])
         self.assertNotIn(words, self.call(*ask, "b", "--min-passed", 20)[1])
+        self.assertIn("a low count on this pack is not a sign of a defect", self.call(*ask, "c", "--pack", "format")[1])
 
     def test_a_reason_is_printed_once_and_with_our_options(self):
         server = self.serve({"null": lambda task, answer: (None, "length")})
@@ -221,10 +229,300 @@ class RunTests(QuickCase):
         self.assertIn("Add --out-dir two and give new names for the result files to go on", err)
         calls[:] = "123456"
         code, out, _ = self.call(*ask)
-        self.assertEqual((code, len(calls)), (0, 21), out)
+        self.assertEqual((code, len(calls)), (0, 23), out)
         code, out, err = self.call(*ask)
         self.assertEqual((code, out), (2, ""))
         self.assertIn("already holds a run", err)
+
+
+def thinks(start, end):
+    return lambda task, answer: (start + "What is asked here? " * 9 + end + "\n\n" + answer, "stop")
+
+
+class SignTests(QuickCase):
+    """Stand-ins that repeat the real answers in fixtures/real_answers. Tasks without one get a right answer."""
+
+    def quick(self, name, *more):
+        server = self.serve({"m": test_signs.maker(name)})
+        code, out, err = self.call("--base-url", server.url, "--model", "m", "--out-dir", name, "--json", name + ".json",
+                                   "--junit", name + ".xml", *more)
+        self.assertIn(code, (0, 1), err)
+        shown = out.split("What the answers show, read by quick and not by the grader:\n")[1].split("\n\n")[0].splitlines()
+        return code, out, shown, json.loads(Path(name + ".json").read_text(encoding="utf-8"))["targets"][0]
+
+    def test_an_unchanged_build_with_two_wrong_answers(self):
+        code, out, shown, target = self.quick("unchanged-0.5b")
+        self.assertEqual(code, 0)
+        self.assertTrue(out.startswith("Measured: 20 of 22 tasks passed"))
+        self.assertEqual(shown, [
+            "  None of these signs: empty, at the token limit, without a finish reason, identical, repeating, chat format markers, "
+            "thinking block, failed task with a system message. The 2 failed tasks have answers of at most 1 word that their rules do not accept."])
+        self.assertIn("  fruit-color   failed rules: contains\n  pick-fruit    failed rules: contains, excludes\n\n", out)
+        for word in ("empty_answer", "garbled", "repetition"):
+            self.assertNotIn(word, out)
+        self.assertEqual([target[n] for n in signs.NAMES], [0] * 8 + [3])
+        text = Path("unchanged-0.5b.xml").read_text(encoding="utf-8")
+        self.assertNotIn("looks for", text)
+        self.assertIn("this task was written to find, whatever its answer was: empty_answer", text)
+
+    def test_defects(self):
+        for name, words in (
+                ("bytes-8m-random", ["17 of 22 answers: at the token limit (96)", "17 of 22 answers: identical to each other",
+                                     "17 of 22 answers: filled for the most part by one short piece of text"]),
+                ("format-no-answer-line", ["9 of 22 answers: empty or only white space"]),
+                ("format-llama2", ["15 of 22 answers: with a marker of a chat format"]),
+                ("format-no-system", ["1 of the 3 tasks with a system message failed"])):
+            with self.subTest(name=name):
+                code, _, shown, _ = self.quick(name)
+                self.assertEqual(code, 0 if name == "format-no-system" else 1)
+                for word in words:
+                    self.assertEqual(sum(word in line for line in shown), 1, shown)
+
+    def test_a_missing_finish_reason_is_not_the_token_limit(self):
+        server = self.serve({"m": lambda task, answer: (answer, None),
+                             "quiet": lambda task, answer: ({"content": "", "reasoning": "hm"}, None)})
+        ask = ("--base-url", server.url, "--model")
+        out = self.call(*ask, "m", "--out-dir", "a", "--json", "a.json")[1]
+        self.assertIn("  22 of 22 answers: ended by the server without a finish reason. ", out)
+        self.assertNotIn("at the token limit", out)
+        target, = json.loads(Path("a.json").read_text(encoding="utf-8"))["targets"]
+        self.assertEqual((target["answers_at_token_limit"], target["answers_without_finish_reason"]), (0, 22))
+        self.assertNotIn("hit the limit", self.call(*ask, "quiet", "--out-dir", "b")[1])
+
+    def test_no_sign_changes_an_exit_code(self):
+        """The answers of a defect with a limit of 1, and a server that repeats markers inside right answers."""
+        prompt = next(iter(self.serve({}).tasks))
+        for text in ("<|im_end|>", "<think>x</think>x", "8" * 96):
+            Path("own.jsonl").write_text(json.dumps({"id": "a", "prompt": prompt, "checks": {"contains": [text]}}) + "\n",
+                                         encoding="utf-8")
+            server = self.serve({"m": lambda task, answer: (text, "stop")})
+            code, out, _ = self.call("--base-url", server.url, "--model", "m", "--tasks", "own.jsonl", "--min-passed", 1,
+                                     "--out-dir", "o%d" % len(text))
+            self.assertEqual(code, 0)
+            self.assertIn("  1 of 1 answers: ", out)
+        self.assertEqual(self.quick("bytes-8m-random", "--min-passed", 1)[0], 0)
+
+
+SYSTEM = ("own-name", "shop-address", "last-word")
+
+
+class SystemLimitTests(QuickCase):
+    """--min-system-passed, a limit of quick and sweep and not of the text screen."""
+
+    def ask(self, server, model, folder, *more):
+        code, out, err = self.call("--base-url", server.url, "--model", model, "--out-dir", folder, "--json", folder + ".json",
+                                   "--junit", folder + ".xml", *more)
+        return code, out, json.loads(Path(folder + ".json").read_text(encoding="utf-8")), ET.parse(folder + ".xml").getroot()[0]
+
+    def test_met_and_not_met(self):
+        server = self.serve({"none": all_but(*SYSTEM), "one": all_but(*SYSTEM[:2]), "other": all_but("small-sum", *SYSTEM[:2])})
+        for number, (model, limit, code, passed) in enumerate((("none", 1, 1, 0), ("one", 1, 0, 1), ("other", 2, 1, 1))):
+            with self.subTest(model=model, limit=limit):
+                got, out, data, suite = self.ask(server, model, "o%d" % number, "--min-system-passed", limit)
+                result = "flagged" if code else "within_limits"
+                self.assertEqual((got, data["exit_code"], data["limits"]["minimum_system_passed"]), (code, code, limit))
+                self.assertIn("With these limits the result is within_limits.\nLimit of quick: at least %d of 3 tasks with a system "
+                              "message must pass (--min-system-passed, a limit of quick and sweep, not of the text screen). %d of 3 "
+                              "passed. With all limits of this run the result is %s. The record and the card do not say this.\n"
+                              % (limit, passed, result), out)
+                self.assertNotIn("To make this fail", out)
+                target, = data["targets"]
+                self.assertEqual((target["minimum_system_passed"], target["system_passed"], target["result"], target["gates_failed"]),
+                                 (limit, passed, result, ["below_minimum_system"] if code else []))
+                self.assertEqual({p.get("name"): p.get("value") for p in suite[0]}, {
+                    "quantcheck.minimum_system_passed": str(limit), "quantcheck.system_passed": str(passed),
+                    "quantcheck.system_tasks": "3"})
+                failed = {case.get("name"): case[0] for case in suite.iter("testcase") if case[0:] and case[0].tag == "failure"}
+                self.assertEqual(set(failed), set(SYSTEM[:3 - passed]) if code else set())
+                for entry in failed.values():
+                    self.assertIn("counts for --min-system-passed, a limit of quick and sweep, not of the text screen", entry.get("message"))
+                self.assertEqual(suite.get("failures"), str(len(failed)))
+        # Without another limit the text screen has none, and the limit of quick still holds.
+        code, out, data, _ = self.ask(server, "none", "b", "--min-system-passed", 1, "--baseline", "o0/record.private.json")
+        self.assertEqual((code, data["targets"][0]["newly_failed"]), (1, 0))
+
+    def test_off_by_default_with_a_hint(self):
+        server = self.serve({"none": all_but(*SYSTEM), "one": all_but(*SYSTEM[:2])})
+        hint = "  To make this fail the run, give --min-system-passed 1, a limit of quick and sweep, not of the text screen.\n"
+        for model, shown in (("none", True), ("one", False)):
+            code, out, data, suite = self.ask(server, model, model)
+            self.assertEqual((code, hint in out, "Limit of quick" in out), (0, shown, False))
+            self.assertEqual(set(data["limits"]), {"minimum_passed", "baseline", "fail_on_regression"})
+            self.assertFalse({"minimum_system_passed", "system_passed"} & set(data["targets"][0]))
+            self.assertEqual(list(suite.iter("property")), [])
+
+    def test_a_value_that_does_not_fit(self):
+        server = self.serve({"m": good})
+        prompt = next(iter(server.tasks))
+        Path("own.jsonl").write_text(json.dumps({"id": "a", "prompt": prompt, "checks": {"contains": ["ellow"]}}) + "\n",
+                                     encoding="utf-8")
+        for command, start in (("quick", ("--base-url", server.url, "--model", "m")), ("sweep", ("--target", "a=%s m" % server.url))):
+            for more, words in ((("--tasks", "own.jsonl", "--min-system-passed", 1), "no task of this task file has a system message."),
+                                (("--min-system-passed", 4), "must be from 1 to 3, the number of tasks with a system message."),
+                                (("--min-system-passed", 0), "--min-system-passed")):
+                code, out, err = self.call(*start, "--out-dir", "o", *more, command=command)
+                self.assertEqual((code, out, err.count("\n")), (2, "", 1), err)
+                self.assertIn(words, err)
+        self.assertEqual((server.server.seen, os.listdir(".")), ([], ["own.jsonl"]))
+
+    def test_a_server_without_an_answer(self):
+        code, _, data, suite = self.ask(self.serve({"m": None}), "m", "o", "--min-system-passed", 1)
+        self.assertEqual((code, data["targets"][0]["system_passed"], data["targets"][0]["state"]), (2, None, "no_answer"))
+        self.assertEqual([p.get("name") for p in suite.iter("property")], ["quantcheck.minimum_system_passed"])
+
+    def test_the_real_answers(self):
+        """The 17 tasks with an unchanged prompt. One of them, own-name, has a system message."""
+        Path("tasks.jsonl").write_bytes(test_signs.tasks_with_real_answers())
+        names = ("unchanged-1.5b", "unchanged-0.5b", "format-no-system")
+        server = self.serve({name: test_signs.maker(name) for name in names})
+        for name, passed in zip(names, (17, 15, 16)):
+            dropped = name == "format-no-system"
+            limits = ("--tasks", "tasks.jsonl", "--min-passed", 13)  # 80 percent, rounded down
+            code, out, _, _ = self.ask(server, name, name + "-off", *limits)
+            self.assertTrue(out.startswith("Measured: %d of 17 tasks passed" % passed))
+            self.assertEqual((code, "give --min-system-passed 1" in out), (0, dropped))
+            code, _, data, _ = self.ask(server, name, name + "-on", *limits, "--min-system-passed", 1)
+            self.assertEqual((code, data["targets"][0]["gates_failed"]), (1, ["below_minimum_system"]) if dropped else (0, []))
+
+
+class ThinkingTests(QuickCase):
+    """Stand-ins only. No real model that reasons first was run."""
+
+    def test_each_form(self):
+        self.assertEqual(len(signs.THINKING), 6)
+        forms = [(name, start, end) for name, start, end in signs.THINKING] + [("</think> without a start", "", "</think>")]
+        for number, (name, start, end) in enumerate(forms):
+            with self.subTest(form=name):
+                server = self.serve({"m": thinks(start, end)})
+                ask = ("--base-url", server.url, "--model", "m", "--out-dir")
+                code, out, err = self.call(*ask, "off%d" % number)
+                self.assertEqual(code, 1, err)
+                self.assertIn("22 of 22 answers: with a thinking block at the start, or a </think> without its start. "
+                              "Try --strip-thinking and a larger --max-tokens", out)
+                self.assertNotIn("removed", out + err + Path("off%d/answers.jsonl" % number).read_text(encoding="utf-8"))
+                code, out, err = self.call(*ask, "on%d" % number, "--strip-thinking", "--json", "r%d.json" % number)
+                self.assertEqual(code, 0, out)
+                self.assertTrue(out.startswith("Measured: 22 of 22"))
+                words = "a thinking block was removed from 22 of 22 answers before they were saved"
+                self.assertIn(words, out)
+                self.assertIn(words, err)
+                target, = json.loads(Path("r%d.json" % number).read_text(encoding="utf-8"))["targets"]
+                self.assertEqual((target["thinking_removed"], target["answers_with_thinking"]), (22, 0))
+                rows = [json.loads(x) for x in Path("on%d/answers.jsonl" % number).read_text(encoding="utf-8").split("\n") if x]
+                self.assertEqual({row["collected"]["thinking_removed"]["form"] for row in rows}, {name})
+                record = json.loads(Path("on%d/answers.jsonl.run.json" % number).read_text(encoding="utf-8"))
+                self.assertEqual(record["thinking_removed"], {
+                    "answers_changed": 22, "blocks_without_a_start": 0 if start else 22, "answers_left_empty": 0,
+                    "reasoning_fields_left_out": 0})
+                self.assertEqual("without its start was taken as the block in 22)" in out, not start)
+                self.assertIs(record["requested"]["strip_thinking"], True)
+
+    def test_a_separate_field(self):
+        for field in signs.REASONING_FIELDS:
+            server = self.serve({"m": lambda task, answer: ({"content": answer, field: "PRIVATE THOUGHT"}, "stop")})
+            for name, options, kept in (("off", (), True), ("on", ("--strip-thinking",), False)):
+                folder = name + field
+                code, out, err = self.call("--base-url", server.url, "--model", "m", "--out-dir", folder, *options)
+                self.assertEqual(code, 0, err)
+                self.assertEqual("PRIVATE THOUGHT" in Path(folder, "answers.jsonl").read_text(encoding="utf-8"), kept)
+                self.assertEqual("removed from 0 of 22 answers before they were saved. A separate reasoning field was left out of 22"
+                                 in out, not kept)
+
+    def test_text_before_a_lone_end_is_removed_and_counted(self):
+        server = self.serve({"m": lambda task, answer: (answer + "</think>" if task["id"] == "copy-code" else answer, "stop")})
+        code, out, err = self.call("--base-url", server.url, "--model", "m", "--out-dir", "o", "--strip-thinking")
+        words = ("removed from 1 of 22 answers before they were saved (all text before a </think> without its start was taken as "
+                 "the block in 1, 1 are empty after it).")
+        self.assertEqual(code, 0)
+        self.assertIn(words, out)
+        self.assertIn(words, err)
+        self.assertIn("  copy-code   failed rules: ", out)
+
+    def test_a_block_without_an_end_stays(self):
+        server = self.serve({"m": lambda task, answer: ("<think>hm " + answer, "length")})
+        code, out, _ = self.call("--base-url", server.url, "--model", "m", "--out-dir", "o", "--strip-thinking")
+        self.assertEqual(code, 1)
+        self.assertIn("removed from 0 of 22 answers", out)
+        self.assertIn("It has no end or is a second one, so it was left there. Try a larger --max-tokens", out)
+
+    def test_a_stopped_run_needs_the_same_setting(self):
+        calls = []
+
+        def stops(task, answer):
+            calls.append(1)
+            return ("x", "content_filter") if len(calls) == 6 else ("<think>a</think>" + answer, "stop")
+        server = self.serve({"m": stops})
+        ask = ("--base-url", server.url, "--model", "m", "--out-dir", "o")
+        self.assertEqual(self.call(*ask, "--strip-thinking")[0], 2)
+        for more in ((), ("--strip-thinking", "--max-tokens-field", "max_completion_tokens")):
+            code, _, err = self.call(*ask, *more)
+            self.assertEqual(code, 2)
+            self.assertIn("the .partial file holds answers for another --", err)
+        code, out, _ = self.call(*ask, "--strip-thinking")
+        self.assertEqual((code, len(calls)), (0, 23))
+        self.assertIn("removed from 22 of 22", out)
+
+    def test_not_for_a_file(self):
+        code, _, err = self.call("--gguf", "a.gguf", "--strip-thinking")
+        self.assertEqual(code, 2)
+        self.assertIn("do not fit --gguf", err)
+
+
+class OtherServerTests(QuickCase):
+    def test_the_name_of_the_token_limit(self):
+        server = self.serve({"m": good}, token_field="max_completion_tokens")
+        ask = ("--base-url", server.url, "--model", "m", "--out-dir")
+        code, _, err = self.call(*ask, "a")
+        self.assertEqual(code, 2)
+        self.assertIn("asks for max_completion_tokens: --max-tokens-field max_completion_tokens.", err)
+        code, _, err = self.call(*ask, "a", "--max-tokens-field", "max_completion_tokens", "--max-tokens", 50)
+        self.assertEqual(code, 0, err)
+        self.assertEqual({(b.get("max_tokens"), b.get("max_completion_tokens")) for b in server.bodies[1:]}, {(None, 50)})
+        settings = json.loads(Path("a/answers.jsonl.run.json").read_text(encoding="utf-8"))["requested"]
+        self.assertEqual((settings["max_tokens"], settings["max_tokens_field"]), (50, "max_completion_tokens"))
+        code, _, err = self.call(*ask, "b", "--max-tokens-field", KEY)
+        self.assertEqual((code, err.count("\n")), (2, 1))
+        self.assertIn("--max-tokens-field has a value that it does not take", err)
+        server.models["null"] = lambda task, answer: (None, "length")
+        self.assertIn("the limit of 96 tokens", self.call("--base-url", server.url, "--model", "null", "--max-tokens-field",
+                                                          "max_completion_tokens")[2])
+
+    def test_the_header_of_the_key(self):
+        server = self.serve({"m": good}, key=KEY, key_header="api-key")
+        ask = ("--base-url", server.url, "--model", "m", "--key-env", "QC_TEST_KEY")
+        self.assertEqual(self.call(*ask)[0], 2)
+        code, _, err = self.call(*ask, "--junit", "r.xml", "--json", "r.json", "--key-header", "api-key", "--out-dir", "o", "--include-answers", "--show-answers")
+        self.assertEqual(code, 0, err)
+        self.assertEqual({key for _, _, key in server.server.seen[-20:]}, {None})  # no Authorization header next to it
+        self.no_key_in_files()
+        for more, words in ((("--key-header", KEY), "the key is part of another option"),
+                            (("--key-header", "Host"), "--key-header takes the name of a header"),
+                            (("--key-header", "a b\n"), "--key-header takes the name of a header")):
+            count = len(server.server.seen)
+            code, _, err = self.call(*ask, *more)
+            self.assertEqual((code, len(server.server.seen)), (2, count))
+            self.assertIn(words, err)
+        code, _, err = self.call("--base-url", server.url, "--model", "m", "--key-header", "api-key")
+        self.assertIn("--key-header needs a key from --key-env", err)
+
+    def test_the_key_in_a_wrong_option_is_not_printed(self):
+        """call() looks for the key in the output."""
+        server = self.serve({"m": good}, key=KEY)
+        for command, start in (("quick", ("--base-url", server.url, "--model", "m", "--key-env", "QC_TEST_KEY")),
+                               ("sweep", ("--target", "a=%s m key-env=QC_TEST_KEY" % server.url, "--out-dir", "o"))):
+            for option in ("--pack", "--tasks", "--baseline", "--min-passed", "--max-tokens", "--timeout", "--key-header"):
+                self.assertEqual(self.call(*start, option, KEY, command=command)[0], 2, option)
+            self.assertIn("unknown pack. The packs are smoke and format.", self.call(*start, "--pack", KEY, command=command)[2])
+        self.assertEqual(self.call("show", KEY, command="packs")[0], 2)
+        self.assertEqual((server.server.seen, os.listdir(".")), ([], []))
+
+    def test_the_key_as_the_model_name_is_refused_before_a_request_or_a_file(self):
+        server = self.serve({"m": good}, key=KEY)
+        code, out, err = self.call("--base-url", server.url, "--model", KEY, "--key-env", "QC_TEST_KEY", "--junit", "r.xml",
+                                   "--json", "r.json")
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("the key is part of another option", err)
+        self.assertEqual((server.server.seen, os.listdir(".")), ([], []))
 
 
 class ServerTests(QuickCase):
@@ -352,13 +650,13 @@ class ResultFileTests(QuickCase):
     def test_junit_and_json(self):
         server = self.serve({"tiny": all_but("small-sum", "copy-code")})
         prompts = [task["prompt"] for task, _ in server.tasks.values()]
-        for name, more in (("a", []), ("b", ["--include-answers"]), ("c", ["--min-passed", "18"])):
+        for name, more in (("a", ["--min-passed", "21"]), ("b", ["--min-passed", "21", "--include-answers"]), ("c", ["--min-passed", "20"])):
             code, _, err = self.call("--base-url", server.url, "--model", "tiny", "--out-dir", name, "--junit", name + ".xml",
                                      "--json", name + ".json", *more)
             self.assertEqual(code, 0 if name == "c" else 1, err)
             top = ET.parse(name + ".xml").getroot()
             suite, = top
-            self.assertEqual((suite.get("name"), suite.get("tests"), len(suite)), ("tiny", "20", 20))
+            self.assertEqual((suite.get("name"), suite.get("tests"), len(suite)), ("tiny", "22", 22))
             tag = "skipped" if name == "c" else "failure"
             found = {case.get("name"): case[0] for case in suite if len(case)}
             self.assertEqual(set(found), {"small-sum", "copy-code"})
@@ -367,7 +665,7 @@ class ResultFileTests(QuickCase):
             data = json.loads(Path(name + ".json").read_text(encoding="utf-8"))
             self.assertEqual((data["schema"], data["pack"], data["exit_code"]), ("quantcheck.summary.v1", "smoke", code))
             target, = data["targets"]
-            self.assertEqual((target["passed"], [f["task"] for f in target["failures"]]), (18, ["small-sum", "copy-code"]))
+            self.assertEqual((target["passed"], [f["task"] for f in target["failures"]]), (20, ["small-sum", "copy-code"]))
             self.assertIn("contains", target["failures"][0]["codes"])
             both = Path(name + ".xml").read_text(encoding="utf-8") + Path(name + ".json").read_text(encoding="utf-8")
             if name == "b":
@@ -383,7 +681,7 @@ class ResultFileTests(QuickCase):
         server = self.serve({"tiny": lambda task, answer: ("\x00\x1b\x0c\ufffe]]>&<", "stop")})
         self.assertEqual(self.call("--base-url", server.url, "--model", "tiny", "--out-dir", "o", "--junit", "r.xml",
                                    "--include-answers")[0], 1)
-        self.assertEqual(ET.parse("r.xml").getroot()[0].get("failures"), "20")
+        self.assertEqual(ET.parse("r.xml").getroot()[0].get("failures"), "22")
 
 
 class GuideTests(QuickCase):

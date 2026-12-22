@@ -59,7 +59,7 @@ BUNDLED = [
     "smoke_suite_v1.json",
 ]
 MODULES = ["__init__.py", "__main__.py", "card.py", "cli.py", "doctor.py", "endpoint.py", "hub.py", "outcome.py",
-           "packs.py", "quick.py", "sweep.py"]
+           "packs.py", "quick.py", "signs.py", "sweep.py"]
 PACK_FILES = ["format.jsonl", "packs.json", "smoke.jsonl"]
 
 

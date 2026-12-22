@@ -63,10 +63,15 @@ class Handler(BaseHTTPRequestHandler):
 
 
 class PackServer:
-    """models: name -> function(task, right answer) -> (answer, finish reason), or None for HTTP 400."""
+    """models: name -> function(task, right answer) -> (answer, finish reason), or None for HTTP 400.
 
-    def __init__(self, models, key=None, pages=None, port=0):
+    An answer can also be a dict with fields of the message. "key_header" is a header that must hold the bare key, and
+    "token_field" the only name of the token limit that the server takes.
+    """
+
+    def __init__(self, models, key=None, pages=None, port=0, key_header=None, token_field=None):
         self.models, self.key, self.pages, self.tasks = models, key, pages or {}, known_tasks()
+        self.key_header, self.token_field, self.bodies = key_header, token_field, []
         self.server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
         self.server.daemon_threads = True
         self.server.seen, self.server.stand_in = [], self
@@ -82,16 +87,21 @@ class PackServer:
         return sum(command == "POST" for command, _, _ in self.server.seen)
 
     def answer(self, request, body):
-        if self.key and request.headers.get("Authorization") != "Bearer " + self.key:
+        name, value = (self.key_header, self.key) if self.key_header else ("Authorization", "Bearer %s" % self.key)
+        if self.key and request.headers.get(name) != value:
             return request.reply(401)
         if request.path == "/v1/models":
             return request.reply(200, {"object": "list", "data": [{"id": m, "object": "model"} for m in self.models]})
         if body is None:
             page = self.pages.get(request.path)
             return request.reply(200 if page else 404, page)
+        self.bodies.append(body)
+        if self.token_field and set(body) & {"max_tokens", "max_completion_tokens"} != {self.token_field}:
+            return request.reply(400, {"error": {"message": "Unsupported parameter. Use '%s' instead." % self.token_field}})
         maker = self.models.get(body["model"])
         if maker is None:
             return request.reply(404 if body["model"] not in self.models else 400)
         text, finish = maker(*self.tasks[body["messages"][-1]["content"]])
         return request.reply(200, {"object": "chat.completion", "id": "stand-in", "model": body["model"], "choices": [
-            {"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": finish}]})
+            {"index": 0, "message": dict({"role": "assistant"}, **(text if isinstance(text, dict) else {"content": text})),
+             "finish_reason": finish}]})

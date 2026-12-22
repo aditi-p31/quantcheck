@@ -203,8 +203,10 @@ model server. The step `Start the model server` is yours: `sweep` starts no serv
 ```
 
 The step fails with exit 1 if the new build fails a task that the current one passed, and with exit 4 if a build gave no
-answers. `quantcheck quick` works in the same way for one model. With `--baseline RECORD` it compares with a saved record.
+answers. To compare with the last release without asking it again, keep its record in a private place and give the file as
+`--baseline RECORD` in place of the label. `quantcheck quick` takes the same option for one model.
 
 `sweep.xml` and `sweep.json` have no prompts and no answers. The folder of the sweep has all of them, so think before you
 upload it. The log has the table: labels, model names, counts and digests. For a server with a key, put the key in a
 secret, set it as an environment variable of the step, and write `key-env=NAME` at the end of the target.
+`--key-header` is for a server that wants the key in another header.

@@ -3,7 +3,7 @@
 `quantcheck sweep` asks many builds the same tasks, one build after another. It keeps one record for each build and makes
 one table. A reader who has the folder can make the table again from the records with one command.
 
-**Not yet tried on real models.** All output on this page comes from a stand-in server with made-up answers. See
+All output on this page comes from a stand-in server with made-up answers. The command was also run on real models, see
 [Real runs](#real-runs).
 
 ## Start
@@ -31,28 +31,30 @@ quantcheck sweep builds.txt --baseline f16 --out-dir study
 The output is the table in Markdown. This is the start of it:
 
 ```markdown
-### QuantCheck sweep: 8 targets, 20 tasks
+### QuantCheck sweep: 8 targets, 22 tasks
 
-Tasks: pack smoke, SHA-256 `268d2846849d88dcff5918ef0cbdc62040523719ae2e4e14778a916500a1bd8c`
-Made with QuantCheck 3.7.0.dev0. Started 2026-12-22T09:39:18Z, finished 2026-12-22T09:39:18Z (from index.json).
+Tasks: pack smoke version 2, SHA-256 `85068797139d8125f9cfe8b7b771a5146fb9146b6ee11e17a42a597236a2dc91`
+Made with QuantCheck 3.7.0.dev0. Started 2026-12-22T11:40:29Z, finished 2026-12-22T11:40:30Z (from index.json).
 Asked with: at most 96 tokens for one answer, a fixed seed, at most 300 s for one reply of a server.
 
 | Label | Model asked for | Model as reported | Passed | Newly failed | Result with these limits: no task may fail that passed in the baseline f16 | Failed rules | Seconds |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| f16 (baseline) | demo:f16 | demo:f16 | 20 of 20 | - | measured | - | 0.0 |
-| q8-0 | demo:q8_0 | demo:q8_0 | 20 of 20 | 0 | within_limits | - | 0.0 |
-| q6-k | demo:q6_k | demo:q6_k | 20 of 20 | 0 | within_limits | - | 0.0 |
-| q5-k-m | demo:q5_k_m | demo:q5_k_m | 20 of 20 | 0 | within_limits | - | 0.0 |
-| q4-k-m | demo:q4_k_m | demo:q4_k_m | 19 of 20 | 1 | flagged | contains:1 | 0.0 |
-| q4-0 | demo:q4_0 | demo:q4_0 | 19 of 20 | 1 | flagged | contains:1 | 0.0 |
-| q3-k-m | demo:q3_k_m | demo:q3_k_m | 17 of 20 | 3 | flagged | contains:3 | 0.0 |
-| q2-k | demo:q2_k | demo:q2_k | 6 of 20 | 14 | flagged | empty_answer:4 excludes:9 max_words:4 truncated:4 | 0.0 |
+| f16 (baseline) | demo:f16 | demo:f16 | 22 of 22 | - | measured | - | 0.1 |
+| q8-0 | demo:q8_0 | demo:q8_0 | 22 of 22 | 0 | within_limits | - | 0.1 |
+| q6-k | demo:q6_k | demo:q6_k | 22 of 22 | 0 | within_limits | - | 0.1 |
+| q5-k-m | demo:q5_k_m | demo:q5_k_m | 22 of 22 | 0 | within_limits | - | 0.1 |
+| q4-k-m | demo:q4_k_m | demo:q4_k_m | 21 of 22 | 1 | flagged | contains:1 | 0.1 |
+| q4-0 | demo:q4_0 | demo:q4_0 | 21 of 22 | 1 | flagged | contains:1 | 0.1 |
+| q3-k-m | demo:q3_k_m | demo:q3_k_m | 19 of 22 | 3 | flagged | contains:3 | 0.1 |
+| q2-k | demo:q2_k | demo:q2_k | 6 of 22 | 16 | flagged | empty_answer:4 excludes:11 max_words:6 truncated:6 | 0.1 |
 ```
 
-After it come two more tables, with what the failed tasks look for and with the digests. The last lines were:
+After it come two more tables. One has the [signs](packs.md#signs) in the answers, such as empty or identical answers. The other
+has the digests. The last lines were:
 
 ```text
 Folder: study
+Note: every task with a system message failed for q2-k. To make this fail the sweep, give the same command with --min-system-passed 1, a limit of quick and sweep, not of the text screen.
 Exit 1: Flagged with the limits of this sweep: q4-k-m, q4-0, q3-k-m, q2-k.
 ```
 
@@ -69,6 +71,11 @@ Exit 1: Flagged with the limits of this sweep: q4-k-m, q4-0, q3-k-m, q2-k.
 `-`. Empty lines and lines that start with `#` are left out. A path is relative to the folder where you run the command.
 `--target "LINE"` does the same as a line and can be repeated.
 
+Three options are for servers and models that differ. They hold for all server targets: `--key-header NAME` sends each key
+in that header, `--max-tokens-field max_completion_tokens` changes the name of the token limit in a request, and
+`--strip-thinking` removes a thinking block at the start of an answer. The [quick guide](quick.md#a-server-with-a-key)
+describes them. With `--strip-thinking` all targets must be servers.
+
 A key goes only to the server on its own line. Each line can name another variable. The key is not printed or saved.
 
 All lines are checked before the first request. If the server gives a model list, a model that is not in it gets no result.
@@ -80,8 +87,23 @@ The tasks are the pack `smoke`, another `--pack NAME`, or your own file with `--
 - `--min-passed N`: a target with fewer passed tasks is flagged.
 - `--baseline LABEL`: this target runs first. Another target is flagged if it fails a task that the baseline passed,
   also if both have the same total. This is the rule `--fail-on-regression` of `quantcheck text`.
+- `--baseline RECORD`: the same, with the `record.private.json` of an earlier `quick`, or a file from the folder `records` of
+  an earlier sweep. The old build is not asked again. The record must be about the same tasks, and at least one must have
+  passed. If the value is both a label and a file, the label counts. Write `./NAME` for the file.
 
-Without both there are counts and no result. A sweep has no default limit, also not for the pack `smoke`. A baseline must
+```sh
+quantcheck sweep --target "new=http://127.0.0.1:18080/v1 demo:q4_k_m" --baseline old/record.private.json --out-dir release
+```
+
+The sweep keeps a copy of a stored record as `baseline.private.json`, so `--check` needs nothing else. The table then shows
+`(record)` as the baseline, with its SHA-256. The record does not say which model or which settings gave its answers. Keep the
+folder of the earlier run if you need to know.
+
+- `--min-system-passed N`: a target is flagged if fewer than N of the tasks with a system message passed. This limit belongs
+  to `quick` and `sweep` and not to `quantcheck text`. The [quick guide](quick.md#limits-and-exit-codes) says which exit code
+  comes from which limit. If it is off and all these tasks failed for a target, a note names the target.
+
+Without any of these there are counts and no result. A sweep has no default limit, also not for the pack `smoke`. A baseline must
 have passed at least one task. Servers and GGUF files cannot be compared with each other. Two GGUF files need the same
 chat template and tokenizer. If a target cannot be compared, its row says `not_compared` and why, and it has counts but no
 result.
@@ -96,28 +118,32 @@ result.
 | 4 | the sweep is incomplete: a target gave no answers or could not be compared. Others can be flagged too |
 | 130 | stopped with Ctrl-C |
 
-0, 1 and 2 mean the same as in `quantcheck text`. 3 is not used, because there it means that `llama-server` failed.
+0, 1 and 2 mean the same as in `quantcheck text`, except that `--min-system-passed` can also give 1. 3 is not used, because there it means that `llama-server` failed.
 
 ## Stop and go on
 
 A target that does not answer gets a row that says so, and the sweep goes on with the next one.
 
 The same command again skips every target that has a good record, and says so. A record is good if it is the one that
-`index.json` names, if its answers were asked with the address, model and settings of the target, and if
-`quantcheck text --replay` accepts it. If not, the target is asked again. A target that stopped in the middle goes on where
+`index.json` names, if its answers were asked with the address, model and settings of the target, if the answers file has
+the SHA-256 that the record holds, and if `quantcheck text --replay` accepts it. If not, the target is asked again. A target that stopped in the middle goes on where
 it was, if that is possible.
 
 The same command can also have the same `--junit` and `--json`. A new start replaces these files if this sweep wrote them
 and nobody changed them since.
 
 `--force` asks all targets that you give again. An older record is replaced only when the new one is complete. If a target
-gives no answers then, its row has no counts, its older record stays, and a start without `--force` uses it again.
+gives no answers then, its row has no counts, its older record and the seconds of that record stay, and a start without
+`--force` uses it again.
+
+Sometimes the same command does not help, for example if an answer needs a larger `--max-tokens`, or if the server wants
+`--max-tokens-field` or `--no-seed`. The last line then names the target. Follow its reason, with a new `--out-dir`.
 
 Nothing here notices that a server now has another file under the same model name, or that a local GGUF file was changed.
 Use `--force` or a new folder after you change a build.
 
 You can change the limits or add targets for a later start. The old records are then used with the new limits. The table has
-the targets of the last start only. Another task file, another `--max-tokens` or another seed setting needs a new folder.
+the targets of the last start only. Another task file, seed setting, `--max-tokens`, `--max-tokens-field` or `--strip-thinking` needs a new folder.
 
 Two sweeps cannot work in the same folder at the same time. The builds are asked one after another, never at the same time.
 If one server holds all of them, it loads and unloads the models itself.
@@ -131,6 +157,7 @@ If one server holds all of them, it loads and unloads the models itself.
 | `cards/LABEL.md` | the [card](card.md) of this target |
 | `table.csv`, `table.jsonl`, `table.md` | the table in three forms |
 | `tasks.jsonl` | a copy of the task file |
+| `baseline.private.json` | a copy of the stored record. Only with `--baseline RECORD` |
 | `index.json` | the version, the options, the targets, the times in UTC, the SHA-256 of every other file in the folder and of the `--junit` and `--json` files |
 | `unfinished/` | answers of a target that stopped in the middle. Only there if one did |
 
@@ -144,8 +171,12 @@ The CSV and the JSONL file have one row for each target and these columns:
 | `label`, `requested_model`, `minimum_passed`, `baseline`, `max_tokens` | your targets and options. For a GGUF file, `requested_model` is the file |
 | `state` | `answered`, `no_answer` or `not_compared` |
 | `source`, `tasks`, `passed`, `newly_failed`, `failure_codes` | the record, read by `quantcheck text --replay` |
-| `result`, `gates_failed` | the same, with your limits. `measured` means that no limit applies to this row |
-| `failed_tasks_look_for` | the kinds of the failed tasks, see [the packs](packs.md). A task can count for more than one kind. Only for a pack |
+| `result`, `gates_failed` | the same, with your limits. `measured` means that no limit applies to this row. With `--min-system-passed` the sweep adds this limit to both. Its name in `gates_failed` is `below_minimum_system` |
+| `minimum_system_passed`, `system_passed` | only with `--min-system-passed`, at the end of each row: the limit, and how many tasks with a system message passed. Counted by `quantcheck sweep` |
+| `failed_tasks_written_to_find` | the kinds that the failed tasks were written to find, see [the packs](packs.md#what-the-tasks-were-written-to-find). It is not what was seen in the answers. A task can count for more than one kind. Only for a pack, and not in the Markdown table |
+| `empty_answers`, `answers_at_token_limit`, `answers_without_finish_reason`, `largest_identical_group`, `repeating_answers`, `answers_with_markers`, `answers_with_thinking`, `failed_system_tasks`, `system_tasks` | the signs, read by `quantcheck sweep` from the answers in the record. Only `answers_without_finish_reason` comes from the answers file. The [packs guide](packs.md#signs) defines each one. They change no result |
+| `thinking_removed`, `reasoning_fields_left_out` | only with `--strip-thinking`: how many answers were changed, and how many replies lost a separate reasoning field. Counted from the answers file |
+| `baseline_record_sha256` | the SHA-256 of the record that this row was compared with |
 | `model` | the model name in the replies of the server. For a GGUF file, its file name |
 | `server_software`, `server_quantization`, `server_model_digest` | what the server reports about itself. Not verified |
 | `seconds` | measured by the sweep, with the time to load the model |
@@ -162,9 +193,13 @@ setting and the timeout.
 quantcheck sweep --check study
 ```
 
-This makes the table and the cards again from the records and compares them with the files. It compares the address, the
-model, the token limit and the seed setting in `index.json` with those that the answers were asked with. For a GGUF file
-only the token limit can be compared. Then it compares every file with the SHA-256 in `index.json`. For the folder above it printed:
+This makes the table with its signs and the cards again from the records and compares them with the files. It compares the
+address, the model, the token limit and its field name, the seed setting and `--strip-thinking` in `index.json` with those that
+the answers were asked with, and the SHA-256 of each answers file with the one in the record. The counts of removed thinking blocks and of
+answers without a finish reason and the number of answers in each `.run.json` file are counted again from the answers file. The
+temperature, the seed number, `stream`, `artifact_verified` and `schema` in that file are compared with the values that
+`quantcheck endpoint` always saves. With `--min-system-passed` the limit and the counts in `index.json` are compared too. For a GGUF file only the token
+limit can be compared. Then it compares every file with the SHA-256 in `index.json`. For the folder above it printed:
 
 ```text
 equal: the table in 3 forms and 8 cards were made again from 8 records, and 36 files have the SHA-256 in index.json. 8 of 8 targets have a result. The limits, the times, the seconds, the timeout and the targets without a result are only in index.json and the table. Earlier starts are only in index.json.
@@ -173,7 +208,7 @@ equal: the table in 3 forms and 8 cards were made again from 8 records, and 36 f
 After one count in `table.md` was changed by hand, it printed this and exited 1:
 
 ```text
-difference in table.md, line 13 (q4-k-m): the file has '20 of 20', expected is '19 of 20'
+difference in table.md, line 13 (q4-k-m): the file has '22 of 22', expected is '21 of 22'
 ```
 
 | Exit | Meaning |
@@ -190,10 +225,18 @@ It cannot find everything:
 - These are only in `index.json`, so a change there is not named: the times and versions of earlier starts, which start made
   a target, the start of the last run if there were several, the digests of the `--junit` and `--json` files, and
   `target_sha256` of a local GGUF file.
+- In a `.run.json` file these are not compared with anything but the digest in `index.json`: `started_utc`, `finished_utc`,
+  `quantcheck` (the version), `notice`, `continued`, for each answer without a finish reason `scored_as`, the task number and
+  the value that the server sent in its place, and under `reported` the `reply_system_fingerprint` and the facts about the server that are not in the table. An added key is
+  not named either.
 - The records are not signed. A person can make other records and a new index for them.
 
-A check needs the same grader. If another version of quantcheck has another one, the message names the version that made
-the sweep.
+A check needs the same grader. If another version of quantcheck has another one, or writes other columns, it exits 2 and
+names the version that made the sweep.
+
+A newer quantcheck can have a newer version of the pack. The folder has its own copy of the tasks, so the check still works.
+The name and version of the pack and the column `failed_tasks_written_to_find` cannot be compared then, and the last line
+says so.
 
 ## Publish a table
 
@@ -215,7 +258,12 @@ folder must exist. Only a sweep that is continued replaces its own files. For `s
   failed rules. A failed task is a `failure` only if it is part of the reason for a flagged result. If it is inside the limits, or if there are no
   limits, it is `skipped`. A target without a full result has an `error`.
 - **JSON.** One object with the schema name `quantcheck.summary.v1`: the limits, the exit code, and for each target the
-  counts, the result and the failed tasks. For `sweep` each target also has the columns of the table.
+  counts, the result, the signs and the failed tasks. `written_to_find` in a failed task is what the task was made for. For `sweep` each target also has the columns of the table.
+
+With `--min-system-passed` the JSON file has `minimum_system_passed` under `limits` and for each target, and `system_passed` for
+each target. The JUnit file has them as properties of each test suite, with the prefix `quantcheck.`. If a target is below this
+limit, its failed tasks with a system message are a `failure`, and the message names the option. Without the option none of this
+is there.
 
 Both files have no prompts and no answers. A task of a pack has its name there. A task of your own file has a number, such
 as `task_003`, because its ID can be private. `--include-answers` adds the prompt and the answer of each failed task to both files.
@@ -227,11 +275,24 @@ Labels, model names and reasons are always there.
 
 - Which model file is behind a server. Use GGUF targets for that.
 - How much a result changes from run to run. Each target is asked once.
-- That a build is broken because it was flagged. A model that reasons first can use up the 96 tokens and give no text. The
-  output has a note then. Try a larger `--max-tokens` in a new folder.
-- How good the builds are. The pack `smoke` finds builds that do not function. Two builds with 20 of 20 can still differ.
+- That a build is broken because it was flagged. A model that reasons first can use up the 96 tokens and give no text, or put a
+  thinking block in the answer. The output has a note then. See
+  [Models that reason first](quick.md#models-that-reason-first).
+- How good the builds are. The pack `smoke` is about builds that do not function. Two builds with 22 of 22 can still differ.
 
 ## Real runs
 
-None has been made yet. The tests ran on macOS on 2026-12-22 with Python 3.9.6 and 3.12.13, with made-up answers.
-Linux and Windows were not tried.
+On 2026-12-22, with Ollama 0.40.25 on one Mac and version 1 of the pack `smoke` (20 tasks), `sweep` was run with a baseline and
+then checked with `--check` on:
+
+- two unchanged builds, qwen2.5-coder 1.5b and 0.5b instruct Q4_K_M: 20 and 18 of 20.
+- the 1.5b build asked through a right and four wrong chat formats, by a helper: 20 for the right one, and 4, 0, 19 and 8 of 20
+  for the wrong ones.
+- four copies of the 1.5b file with bytes overwritten: 0, 0, 0 and 4 of 20.
+
+The pack `format` was run on the same chat formats. [The packs guide](packs.md#real-runs) has the figures and what they do not
+show. The signs, `--min-system-passed`, a stored record as the baseline, `--strip-thinking`, `--key-header` and `--max-tokens-field` came after these
+runs and were tried only with stand-ins.
+
+Not run on a real model: GGUF targets, a hosted server, a model that reasons first, more than six targets in one sweep, and
+anything on Linux or Windows. The tests ran on macOS on 2026-12-22 with Python 3.9.6 and 3.12.13.

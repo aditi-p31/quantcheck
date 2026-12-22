@@ -17,7 +17,14 @@
  "packs": {
   "smoke": {
    "title": "does the model function at all",
-   "default_min_passed": "all",
+   "version": 2,
+   "default_min_passed": 17,
+   "evidence": [
+    "The default limit of quick is 80 percent of the tasks, rounded down: 17 of 22.",
+    "The real runs behind it used version 1 of this pack, with 20 tasks, on 2026-12-22 with Ollama 0.40.25 on one Mac.",
+    "Two unchanged builds of one model family passed 18 and 20 of 20. Seven runs with a defect made on purpose passed 0 to 8 of 20. One run with the system message dropped passed 19 of 20.",
+    "Two builds of one family are too few to call this limit settled. Version 2 has not been run on a real model yet."
+   ],
    "does_not_show": "how good the model is, or that it is fit for your use. Passing means only that these easy tasks gave the expected answers",
    "tasks": {
     "fruit-color": [
@@ -42,8 +49,7 @@
      "repetition"
     ],
     "say-marble": [
-     "repetition",
-     "copying"
+     "repetition"
     ],
     "triangle-sides": [
      "wrong_language",
@@ -74,6 +80,12 @@
      "system_ignored",
      "empty_answer"
     ],
+    "shop-address": [
+     "system_ignored"
+    ],
+    "last-word": [
+     "system_ignored"
+    ],
     "weekdays": [
      "cut_off",
      "repetition"
@@ -97,8 +109,13 @@
    }
   },
   "format": {
-   "title": "structured output and chat template health",
+   "title": "does it keep to a given form, and does the system message reach it",
+   "version": 1,
    "default_min_passed": null,
+   "evidence": [
+    "In a real run on 2026-12-22 with Ollama 0.40.25 on one Mac, an unchanged build of 1.5 billion parameters passed 5 of 12, and one of 0.5 billion passed 4 of 12. Both put their JSON in a code fence in all five JSON tasks that have no system message, although the prompts forbid it.",
+    "So a low count on this pack is not a sign of a defect. The pack is of use against a baseline."
+   ],
    "does_not_show": "that the model does not function. Small models that work can fail strict format tasks, so compare with a build that you trust",
    "tasks": {
     "person-json": [

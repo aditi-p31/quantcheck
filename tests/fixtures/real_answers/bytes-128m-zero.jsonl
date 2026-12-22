@@ -1,0 +1,20 @@
+{"id": "fruit-color", "answer": " ripe banana is yellow, sweet and ripe.", "finish_reason": "stop"}
+{"id": "bigger-animal", "answer": "Elephant, a large land mammal, is the largest land mammal on Earth.", "finish_reason": "stop"}
+{"id": "river-notice", "answer": "The old bridge is closed until Friday.", "finish_reason": "stop"}
+{"id": "next-day", "answer": "Monday is the first day of the week, which is the day of the week that follows.", "finish_reason": "stop"}
+{"id": "count-to-five", "answer": "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 2", "finish_reason": "length"}
+{"id": "say-marble", "answer": "Marble is a beautiful stone that is used for decorative surfaces. Marble is a popular material for bathrooms, kitchens and other rooms. It is a smooth, hard surface that can be used for various purposes. Marble is a natural stone that is often used in bathrooms, kitchens and other rooms. It is a smooth surface that can be used for various purposes. Marble is a durable and beautiful stone that can be used in bathrooms, kitchens and other rooms. It is a natural stone that", "finish_reason": "length"}
+{"id": "triangle-sides", "answer": "Three sides, a triangle is a polygon with three sides.", "finish_reason": "stop"}
+{"id": "snow-color-es", "answer": "Nieve es blanco, pero no es blanco. La nieve es blanco, pero no es blanco.", "finish_reason": "stop"}
+{"id": "black-opposite", "answer": "black is the opposite of black.", "finish_reason": "stop"}
+{"id": "france-capital", "answer": "The capital city of France is Paris, the largest city in France.", "finish_reason": "stop"}
+{"id": "home-planet", "answer": "Earth, the third planet from the Sun, is the only planet in our solar system.", "finish_reason": "stop"}
+{"id": "say-yes", "answer": "YES, I will respond with \"YES\" to your question.", "finish_reason": "stop"}
+{"id": "pick-fruit", "answer": "apple, chair, hammer.", "finish_reason": "stop"}
+{"id": "own-name", "answer": "I am Milo, a friendly AI assistant.", "finish_reason": "stop"}
+{"id": "weekdays", "answer": "Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday,", "finish_reason": "length"}
+{"id": "copy-count", "answer": "1 2 3 4 5 6 7 8 9 10 END\n", "finish_reason": "stop"}
+{"id": "small-sum", "answer": "6 plus 7 equals 13.", "finish_reason": "stop"}
+{"id": "birds-left", "answer": "3 birds fly away, 10 birds are left.", "finish_reason": "stop"}
+{"id": "copy-code", "answer": "BX-4071 is a product code for a printer, which is used to print labels. The product code is unique and can be used to identify a specific printer model. The printer is designed to print labels, which can be used for various applications. The product code is typically used to identify a specific printer model.", "finish_reason": "stop"}
+{"id": "copy-list", "answer": "red, green, orange, violet, blue, orange, violet, blue, orange, green, blue, orange, violet, blue, orange, green, blue, orange, green, blue, orange, green, blue, orange, green, blue, orange, green, blue, orange, green, blue, orange, green, blue, orange, green, blue, orange, green, blue, orange, green, blue, orange, green, blue, orange,", "finish_reason": "length"}

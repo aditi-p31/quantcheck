@@ -71,6 +71,7 @@ jobs:
           python -B -m unittest discover -s tests -p test_card.py -v
           python -B -m unittest discover -s tests -p 'test_endpoint*.py' -v
           python -B -m unittest discover -s tests -p test_packs.py -v
+          python -B -m unittest discover -s tests -p test_signs.py -v
           python -B -m unittest discover -s tests -p test_quick.py -v
           python -B -m unittest discover -s tests -p test_sweep.py -v
       - name: Build, install and use the wheel in a new environment

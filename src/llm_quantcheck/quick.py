@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 
-from llm_quantcheck import __version__, card, cli, endpoint, outcome, packs
+from llm_quantcheck import __version__, card, cli, endpoint, outcome, packs, signs
 from llm_quantcheck.cli import note
 from llm_quantcheck.outcome import Stop
 
@@ -101,19 +101,21 @@ def names(models):
 def find_server(args, root):
     """Return (address, model names or None). A named address gets the key, a found one never needs one."""
     if args.base_url is None:
-        if args.key_env is not None:
+        if args.key_env is not None or args.key_header is not None:
             raise Stop("--key-env needs --base-url, so that the key goes only to an address that you name.")
         found, other = discover()
         show_servers(found, other)
         server = pick_server(found)
         return server["url"], server["models"]
-    server, _, _ = endpoint.connect(root, args.base_url, args.key_env, args.timeout, args.allow_http)
+    server, _, _ = endpoint.connect(root, args.base_url, args.key_env, args.timeout, args.allow_http, args.key_header)
+    if server.leaks([args.model, args.base_url, args.out_dir, args.junit, args.json, args.key_header]):
+        raise Stop("the key is part of another option. Give it only in the variable of --key-env.")
     return args.base_url, outcome.listed_models(server)
 
 
 def list_models(args, root):
     if args.base_url is None:
-        if args.key_env is not None:
+        if args.key_env is not None or args.key_header is not None:
             raise Stop("--key-env needs --base-url, so that the key goes only to an address that you name.")
         found, other = discover()
         show_servers(found, other)
@@ -147,32 +149,51 @@ def choose_model(model, listed):
 
 # ---------------------------------------------------------------- the output
 
-def report_lines(suite, report, failures, minimum, default, show, max_tokens):
-    """The measured count, then the failed tasks, then the limits. With "show", each failure has its prompt and answer."""
+def advice(args):
+    """What to do if an answer starts with a thinking block."""
+    if args.gguf:
+        return "Try a larger --max-tokens. --strip-thinking works only for a server"
+    if args.strip_thinking:
+        return "It has no end or is a second one, so it was left there. Try a larger --max-tokens with a new --out-dir"
+    return "Try --strip-thinking and a larger --max-tokens, with a new --out-dir"
+
+
+def report_lines(suite, report, failures, minimum, default, args, shown_signs, unexplained, row):
+    """The measured count, the failed tasks, what the answers show, then the limits.
+
+    With --show-answers each failure has its prompt, its answer and what the task was written to find.
+    """
+    show, max_tokens = args.show_answers, args.max_tokens
     lines = ["Measured: %d of %d tasks passed (%s)." % (report["passed"], report["tasks"], suite.shown()), ""]
     if failures:
         lines.append("Failed tasks:")
         width = max(len(f["task"]) for f in failures)
         for found in failures:
-            looks = "   looks for: " + ", ".join(found["looks_for"]) if found["looks_for"] else ""
-            lines.append("  %-*s   failed rules: %s%s" % (width, found["task"], ", ".join(found["codes"]), looks))
+            lines.append("  %-*s   failed rules: %s" % (width, found["task"], ", ".join(found["codes"])))
             if show:  # as ASCII, because an answer can hold characters that change the terminal
                 lines += ["      prompt: " + ascii(found["prompt"]), "      answer: " + ascii(found["answer"])]
-        if suite.pack:
-            lines.append("The rules say what was wrong. After \"looks for\" stands what the task was written to find.")
-        if outcome.no_text(failures):
-            lines.append("Note: %d of the failed tasks %s" % (outcome.no_text(failures), outcome.no_text_hint(max_tokens)))
+                if found["written_to_find"]:
+                    lines.append("      %s%s" % (outcome.WRITTEN, ", ".join(found["written_to_find"])))
+        silent = outcome.no_text(failures, unexplained)
+        if silent:
+            lines.append("Note: %d of the failed tasks %s" % (silent, outcome.no_text_hint(max_tokens)))
         lines.append("")
+    lines += ["What the answers show, read by quick and not by the grader:", *shown_signs, ""]
     if report.get("newly_failed") is not None:
         lines += ["Newly failed against the baseline: %d. Recovered: %d." % (report["newly_failed"], report["recovered"]), ""]
     if minimum is None and not report["fail_on_regression"]:
-        lines.append("Limits: none given, so there are counts and no result. Set one with --min-passed or --baseline.")
+        lines.append("Limits: none given, so there are counts and no result. Set one with --min-passed or --baseline."
+                     if args.min_system_passed is None else "Limits of the text screen: none given.")
     else:
         lines.append("Limits: %s (%s). With these limits the result is %s." % (
-            outcome.limits_text(minimum, len(suite.tasks), "record" if report["fail_on_regression"] else None),
+            outcome.limits_text(minimum, len(suite.tasks), outcome.STORED if report["fail_on_regression"] else None),
             "the default of this pack, change it with --min-passed" if default else "from the options", report["status"]))
-        if default:
-            lines.append("This default is a guess. " + packs.NOT_TRIED)
+    if args.min_system_passed is not None:
+        lines.append("Limit of quick: %s. %d of %d passed. With all limits of this run the result is %s. The record and the "
+                     "card do not say this." % (outcome.system_text(args.min_system_passed, row["system_tasks"]),
+                                                row["system_passed"], row["system_tasks"], row["result"]))
+    if suite.pack and (default or not suite.about["default_min_passed"]):
+        lines += suite.about["evidence"]
     return lines
 
 
@@ -200,7 +221,8 @@ def build_parser():
                     "OpenAI-compatible server or in one GGUF file.",
         epilog="Without --base-url, quantcheck sends one GET of the model list to %s at the ports %s, and to no other "
                "address. Exit codes are those of quantcheck text: 0 within the limits or no limits, 1 flagged, 2 no result, "
-               "3 llama-server failed. Guide: %s" % (HOST, ", ".join(str(port) for port, _ in PORTS), GUIDE))
+               "3 llama-server failed. --min-system-passed is no limit of quantcheck text. Below it quick also gives 1. "
+               "Guide: %s" % (HOST, ", ".join(str(port) for port, _ in PORTS), GUIDE))
     parser.add_argument("--model", metavar="NAME", help="model name on the server")
     parser.add_argument("--base-url", metavar="URL", help="address of the server, for example http://127.0.0.1:11434/v1")
     parser.add_argument("--gguf", metavar="FILE", help="a GGUF file or hf:OWNER/REPO/FILE.gguf in place of a server")
@@ -211,7 +233,8 @@ def build_parser():
     group.add_argument("--pack", metavar="NAME", help="bundled task pack (default smoke). See quantcheck packs")
     group.add_argument("--tasks", metavar="FILE", help="your own task file in place of a pack")
     parser.add_argument("--min-passed", type=endpoint.positive(int), metavar="N",
-                        help="exit 1 below this count (default: all tasks for smoke without --baseline, else no limit)")
+                        help="exit 1 below this count (default: "
+                             "80 percent of the tasks for smoke without --baseline, else no limit)")
     parser.add_argument("--baseline", metavar="RECORD",
                         help="record.private.json of an earlier run. Exit 1 if a task fails that passed there")
     parser.add_argument("--out-dir", metavar="DIR",
@@ -240,16 +263,13 @@ def make_folder(args, root, installed):
 def check(args, root, installed):
     suite = outcome.Suite(root, packs.resolve(args.tasks) if args.tasks else packs.path(args.pack or "smoke"))
     outcome.check_minimum(args.min_passed, suite)
-    default = args.min_passed is None and args.baseline is None and suite.pack and suite.about["default_min_passed"] == "all"
-    minimum = len(suite.tasks) if default else args.min_passed
+    outcome.check_system_minimum(args.min_system_passed, suite)
+    default = args.min_passed is None and args.baseline is None and suite.pack and suite.about["default_min_passed"]
+    minimum = default or args.min_passed
     outcome.new_files({"--junit": args.junit, "--json": args.json}, root, installed)
     if args.baseline is not None:
         # A record that cannot be a baseline stops here and not after the run.
-        report, _ = outcome.judge(root, suite, args.baseline)
-        if (report["source"] == "imported") is bool(args.gguf):
-            raise Stop("--baseline: a record of a server and a record of a GGUF file cannot be compared.")
-        if not report["passed"]:
-            raise Stop("--baseline: no task passed in this record, so there is nothing to compare with.")
+        outcome.usable_baseline(root, suite, args.baseline, bool(args.gguf))
     options = outcome.options_of(args)
     if args.gguf:
         problem = outcome.needs_llama(root, args.llama_bin)
@@ -263,10 +283,13 @@ def check(args, root, installed):
         target = {"url": url, "model": args.model, "key_env": args.key_env}
     row = {"label": outcome.shown(args.model or os.path.basename(args.gguf)) or card.NO_NAME, "state": "answered",
            "reason": "", "tasks": None, "passed": None, "newly_failed": None, "result": None, "gates_failed": [],
-           "record_sha256": None, "failures": []}
+           "record_sha256": None, **dict.fromkeys(signs.NAMES), "thinking_removed": None, "reasoning_fields_left_out": None,
+           "failures": []}
+    outcome.with_system_limit(row, args.min_system_passed)
 
     def finish(code):
-        outcome.write_results(outcome.results(args, "quick", suite, minimum, "record" if args.baseline else None, [row], code))
+        outcome.write_results(outcome.results(args, "quick", suite, minimum, outcome.STORED if args.baseline else None,
+                                              [row], code))
         return code
 
     if target:
@@ -300,14 +323,26 @@ def check(args, root, installed):
             os.rmdir(folder)
         raise
     outcome.write(Path(folder, "card.md"), text.encode("ascii"))
+    unexplained = outcome.without_reason(Path(folder, "answers.jsonl")) if target else ()
+    found = outcome.signs_of(suite, record, failures, unexplained)
+    shown = signs.lines(found, outcome.answers_of(record), [f["number"] for f in failures], args.max_tokens, advice(args))
+    if args.strip_thinking:
+        removed = outcome.thinking_counts(Path(folder, "answers.jsonl"))
+        row.update(thinking_removed=removed["answers_changed"], reasoning_fields_left_out=removed["reasoning_fields_left_out"])
+        shown.append("  --strip-thinking: %s. The record and the card do not say this."
+                     % endpoint.thinking_words(removed, report["tasks"]))
+    if args.min_system_passed is None and outcome.all_system_failed(found):
+        shown.append("  To make this fail the run, give --min-system-passed 1, %s." % outcome.OURS)
+    row.update(found)
     row.update(tasks=report["tasks"], passed=report["passed"], newly_failed=report.get("newly_failed"),
                result=report["status"], gates_failed=report["gates_failed"], record_sha256=card.sha256(record.read_bytes()),
                failures=outcome.with_answers(suite, record, failures) if args.include_answers else failures)
+    outcome.with_system_limit(row, args.min_system_passed)
     full = outcome.with_answers(suite, record, failures) if args.show_answers else failures
-    lines = report_lines(suite, report, full, minimum, default, args.show_answers, args.max_tokens)
+    lines = report_lines(suite, report, full, minimum, default, args, shown, unexplained, row)
     print("\n".join([*lines, "", text, *next_lines(suite, folder, minimum, args.baseline, "server" if target else "file")]))
     sys.stdout.flush()
-    return finish(int(bool(report["gates_failed"])))
+    return finish(int(bool(row["gates_failed"])))
 
 
 def main(argv, root, installed):
@@ -317,6 +352,8 @@ def main(argv, root, installed):
         return cli.fail("the bundled scripts are missing. Reinstall the package.")
     if args.gguf and (args.model or args.base_url or args.key_env or args.list):
         parser.error("--gguf takes a file, so --model, --base-url, --key-env and --list do not fit")
+    if args.gguf and (args.key_header or args.strip_thinking or args.max_tokens_field != endpoint.TOKEN_FIELDS[0]):
+        parser.error("--key-header, --strip-thinking and --max-tokens-field are for a server and do not fit --gguf")
     try:
         return list_models(args, root) if args.list else check(args, root, installed)
     except (Stop, packs.PackError, endpoint.EndpointError, card.Refused) as exc:

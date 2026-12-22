@@ -27,7 +27,7 @@ except ImportError:  # Windows
     fcntl = None
     import msvcrt
 
-from llm_quantcheck import __version__, cli, doctor
+from llm_quantcheck import __version__, cli, doctor, signs
 from llm_quantcheck.cli import note
 from llm_quantcheck.hub import Hub, NoRedirect, Retry
 
@@ -47,7 +47,12 @@ NOTICE = ("Answers from an endpoint. The model file was not seen and not verifie
           "Everything under requested was asked for, and a server can ignore it without saying so.")
 SCREEN_OPTIONS = ("baseline", "min_passed", "fail_on_regression", "save", "junit", "expect_model")
 SETTING_OPTIONS = {"tasks_sha256": "--tasks file", "url": "--url", "model": "--model", "max_tokens": "--max-tokens",
-                   "seed": "seed setting"}
+                   "seed": "seed setting", "strip_thinking": "--strip-thinking setting",
+                   "max_tokens_field": "--max-tokens-field"}
+TOKEN_FIELDS = ("max_tokens", "max_completion_tokens")  # the names that examples/text/from_chat.py accepts
+# Headers that the requests need for themselves.
+OWN_HEADERS = {"accept", "accept-encoding", "connection", "content-length", "content-type", "host", "transfer-encoding",
+               "user-agent"}
 # What the reason codes of the scripts mean for a reply. Other codes are shown as they are.
 REASONS = {
     "expected_chat_response": "it is not a chat completion",
@@ -70,12 +75,13 @@ NO_END_OTHER = "it has no finish reason and no text. Its message holds something
 class EndpointError(Exception):
     """A one-line reason why the run stopped.
 
-    "again" is False if the same command cannot continue it, and None if the same reply is likely to come back.
+    "again" is False if the same command cannot continue it, and None if the same reply is likely to come back. "change" is
+    True if the same command cannot help before an option changes or the answers get a new name. quantcheck sweep reads it.
     """
 
-    def __init__(self, message, again=True):
+    def __init__(self, message, again=True, change=False):
         super().__init__(message)
-        self.again = again
+        self.again, self.change = again, change
 
 
 class EndedWithoutText(EndpointError):
@@ -84,7 +90,7 @@ class EndedWithoutText(EndpointError):
     def __init__(self, message):
         super().__init__(message + " The task was not asked again, because another answer would hide this. The run cannot "
                          "be continued. Start again with a new name for --save-answers, if possible on a newly started "
-                         "server.", again=False)
+                         "server.", again=False, change=True)
 
 
 def now():
@@ -122,6 +128,13 @@ def read_key(name):
     if not re.fullmatch("[!-~]+", key):
         raise EndpointError("the key in the variable of --key-env has characters that a key cannot have.")
     return key
+
+
+def read_header(name):
+    """Check the header name for the key. It is not repeated in an error line, because people paste the key there."""
+    if name is not None and (not re.fullmatch("[A-Za-z][A-Za-z0-9-]{0,63}", name) or name.lower() in OWN_HEADERS):
+        raise EndpointError("--key-header takes the name of a header, for example api-key. The one given cannot be used.")
+    return name
 
 
 def read_proxy(url):
@@ -211,9 +224,9 @@ class Server:
     For another machine, a proxy from the environment is used as usual. collect() names it on stderr.
     """
 
-    def __init__(self, url, key, timeout, local):
+    def __init__(self, url, key, timeout, local, key_header=None):
         self.url, self.root = read_url(url)
-        self.key, self.timeout = key, timeout
+        self.key, self.timeout, self.key_header = key, timeout, key_header
         self.host = urlsplit(self.url).hostname
         # A proxy from the environment must not get prompts that are meant for this machine.
         direct = [urllib.request.ProxyHandler({})] if local else []
@@ -227,7 +240,8 @@ class Server:
             payload = json.dumps(payload).encode("utf-8")
         request = urllib.request.Request(url, data=payload, headers=headers)
         if self.key:
-            request.add_unredirected_header("Authorization", "Bearer " + self.key)
+            request.add_unredirected_header(*((self.key_header, self.key) if self.key_header else
+                                              ("Authorization", "Bearer " + self.key)))
         end = time.monotonic() + timeout
         with Limit(timeout) as request.limit:
             try:
@@ -304,7 +318,7 @@ class Server:
         """One line for an HTTP error. The body is not shown, because it can repeat the prompt or the key."""
         if exc.code in (301, 302, 303, 307, 308):
             return EndpointError("the endpoint redirects to another address (HTTP %d). It was not followed, so that the "
-                                 "key and the prompts stay here. Give the final address in --url." % exc.code)
+                                 "key and the prompts stay here. Give the final address in --url." % exc.code, change=True)
         if exc.code in (401, 403):
             return EndpointError("the endpoint refused the key in the variable of --key-env (HTTP %d)." % exc.code
                                  if self.key else "the endpoint asks for a key (HTTP %d). Put it in an environment "
@@ -317,8 +331,9 @@ class Server:
         return EndpointError("the endpoint refused the request (HTTP %d).%s%s%s" % (
             exc.code, " Its message mentions %s." % ", ".join(named) if named else "",
             " Without a seed: --no-seed." if "seed" in named else "",
-            " It asks for max_completion_tokens, which this command does not send, so it cannot use this server."
-            if "max_completion_tokens" in body else ""))
+            " It asks for max_completion_tokens: --max-tokens-field max_completion_tokens."
+            if "max_completion_tokens" in body else ""), change=bool({"seed", "max_tokens"} & set(named))
+            or "max_completion_tokens" in body)
 
     def page(self, path):
         """A JSON page of the server as an object, or {} if it has no such page. HTTP 429 and 503 are tried again."""
@@ -418,6 +433,25 @@ def ended_without_text(reply):
     return NO_END_OTHER if any(value for name, value in message.items() if name != "role") else NO_END
 
 
+def thinking_counts(rows):
+    """How many answers --strip-thinking changed and how, and how many replies lost a separate reasoning field."""
+    rows = list(rows)
+    found = [row["collected"].get("thinking_removed", {}) for row in rows]
+    return {"answers_changed": sum("form" in x for x in found),
+            "blocks_without_a_start": sum(x.get("form") == signs.NO_START for x in found),
+            "answers_left_empty": sum("form" in x and not row["answer"].strip() for x, row in zip(found, rows)),
+            "reasoning_fields_left_out": sum("fields" in x for x in found)}
+
+
+def thinking_words(counts, total):
+    more = ["all text before a </think> without its start was taken as the block in %d" % counts["blocks_without_a_start"]] \
+        if counts["blocks_without_a_start"] else []
+    more += ["%d are empty after it" % counts["answers_left_empty"]] if counts["answers_left_empty"] else []
+    return "a thinking block was removed from %d of %d answers before they were saved%s. A separate reasoning field was left " \
+        "out of %d" % (counts["answers_changed"], total, " (%s)" % ", ".join(more) if more else "",
+                       counts["reasoning_fields_left_out"])
+
+
 def strings(value):
     """Every text inside a JSON value, names included."""
     if isinstance(value, dict):
@@ -430,8 +464,8 @@ def strings(value):
 class Scripts:
     """The unchanged scripts: from_chat reads one reply, text_screen checks and scores the answers."""
 
-    def __init__(self, root):
-        self.root = root
+    def __init__(self, root, strip_thinking=False):
+        self.root, self.strip_thinking = root, strip_thinking
         self.screen = doctor.load(root, "text_screen")
         self.chat = doctor.load(root, "from_chat", "examples/text")
 
@@ -441,6 +475,9 @@ class Scripts:
 
     def row(self, task, payload, reply):
         """One line of the answers file. Raises an error of the scripts if they would refuse the reply."""
+        cut, removed = no_finish_reason(reply), None
+        if self.strip_thinking:
+            reply, removed = signs.without_thinking(reply)
         plain = copy.deepcopy(reply)
         for choice in plain["choices"] if isinstance(plain.get("choices"), list) else []:
             # vLLM puts the id of the stop token here. The run sends no stop texts, so a number is a normal end.
@@ -448,13 +485,14 @@ class Scripts:
                 del choice["stop_reason"]
         if plain.get("usage", 0) is None:  # the same as no token counts
             del plain["usage"]
-        cut = no_finish_reason(reply)
         if cut:
             plain["choices"][0]["finish_reason"] = SCORED_AS
             plain.pop("usage", None)  # Ollama sends zeros here, which the importer refuses for a text
         # Reply ids are saved but may repeat: older Ollama versions pick them from only 999 numbers.
         row = self.chat.convert({"task_id": task["id"], "request": payload, "response": plain}, set())
         row["collected"] = {"schema": SCHEMA, "artifact_verified": False}
+        if removed:
+            row["collected"]["thinking_removed"] = removed
         if cut:
             # The importer still looks for refusals and tool calls. After that the row keeps only what the server sent.
             self.check([task], self.screen.canonical(row) + b"\n")
@@ -596,10 +634,11 @@ class Run:
                 if found and found[-1].keys() == {"ended_without_text"}:
                     raise EndpointError("in the run that wrote the .partial file the server ended the answer to task %d "
                                         "without a text. Another try could hide that, so the run cannot be continued. Give a "
-                                        "new name to --save-answers." % found[-1]["ended_without_text"], again=False)
+                                        "new name to --save-answers." % found[-1]["ended_without_text"], again=False,
+                                        change=True)
                 if found and "server_changed" in found[-1]:
                     raise EndpointError("the server changed during the run that wrote the .partial file, so its answers can "
-                                        "be mixed. Give a new name to --save-answers.", again=False)
+                                        "be mixed. Give a new name to --save-answers.", again=False, change=True)
                 for row in found:
                     if row.keys() == {"server_facts"}:
                         self.seen.update(row["server_facts"])
@@ -617,11 +656,12 @@ class Run:
                 raise ValueError
         except (ValueError, LookupError, TypeError, AttributeError, RecursionError):
             raise EndpointError("the .partial file is damaged or not from this command. It was not changed. Give a new name "
-                                "to --save-answers, or delete that file if you do not need it.", again=False) from None
-        for key in self.settings if rows else ():
-            if saved.get(key) != self.settings[key]:
+                                "to --save-answers, or delete that file if you do not need it.", again=False, change=True) from None
+        for key in {**self.settings, **saved} if rows else ():
+            if saved.get(key) != self.settings.get(key):
                 raise EndpointError("the .partial file holds answers for another %s. Use the same one to continue, or "
-                                    "give a new name to --save-answers." % SETTING_OPTIONS.get(key, key), again=False)
+                                    "give a new name to --save-answers." % SETTING_OPTIONS.get(key, key), again=False,
+                                    change=True)
         self.rows = {r["id"]: r for r in rows}
         self.check_record()
         if rows:
@@ -726,7 +766,7 @@ class Run:
         if problem and last:
             self.write([{"server_changed": True}])  # going back to the first server must not make these answers good
             raise EndpointError(problem + " The answers can be mixed. Start again with a new name for --save-answers.",
-                                again=False)
+                                again=False, change=True)
         if problem:
             raise EndpointError(problem + " No task was sent. Run the same command again with the server as it was, or "
                                 "start with a new name for --save-answers.", again=False)
@@ -750,7 +790,7 @@ class Run:
             old, new = (r["model"] if what == "model name" else r.get("system_fingerprint") for r in (first, row))
             raise EndpointError("the %s in the replies changed from %s to %s at %s. That answer was not saved. Start "
                                 "again with a new name for --save-answers." % (what, ascii(old), ascii(new), place),
-                                again=False)
+                                again=False, change=True)
         self.confirm(read, place)
         self.append(row)
         self.rows[row["id"]] = row
@@ -766,7 +806,7 @@ class Run:
             self.scripts.check(self.tasks, data)
         except ValueError as exc:
             raise EndpointError("the saved answers do not fit together (%s). Delete the .partial file and start again."
-                                % exc, again=False) from None
+                                % exc, again=False, change=True) from None
         model, fingerprint = self.identity(self.rows[self.tasks[0]["id"]])
         reported = {"reply_model": model, "reply_system_fingerprint": fingerprint, "server": self.head["server"]}
         if self.late:
@@ -776,6 +816,8 @@ class Run:
                   "requested": self.settings, "answers": len(self.tasks), "answers_sha256": screen.sha(data),
                   "reported": reported, "started_utc": self.head["started_utc"], "finished_utc": now(),
                   "continued": self.resumed}
+        if self.settings.get("strip_thinking"):
+            record["thinking_removed"] = thinking_counts(self.rows.values())
         unexplained = self.unexplained()
         if unexplained:
             record["answers_without_finish_reason"] = {"count": len(unexplained), "scored_as": SCORED_AS,
@@ -822,12 +864,25 @@ class Parser(argparse.ArgumentParser):
         """One line, without unknown arguments and without values: one of them could be a key."""
         if message.startswith("unrecognized arguments"):
             message = "unknown arguments " + " ".join(re.findall(r"(?<!\S)--[a-z-]+", message))
+        if "invalid choice" in message:
+            message = re.sub(r"(?s)argument (\S+): invalid choice: .*", r"\1 has a value that it does not take", message)
         wrong = re.match(r"argument (-[a-z/-]+): (?:invalid (positive [a-z ]*number) value|ignored )", message)
         if wrong:  # argparse goes on with the value
             message = "%s %s" % (wrong.group(1), "needs a %s below 1000000" % wrong.group(2) if wrong.group(2)
                                  else "takes no value")
         note("quantcheck endpoint: %s. Run quantcheck endpoint --help for the options." % message.strip())
         self.exit(2)
+
+
+def add_server_options(parser):
+    """Options for servers and models that differ from the default. quick and sweep have them too."""
+    parser.add_argument("--key-header", metavar="HEADER",
+                        help="send the key as it is in this header, for example api-key, and not as Authorization: Bearer")
+    parser.add_argument("--max-tokens-field", choices=TOKEN_FIELDS, default=TOKEN_FIELDS[0], metavar="FIELD",
+                        help="name of the token limit in a request: max_tokens (default) or max_completion_tokens")
+    parser.add_argument("--strip-thinking", action="store_true",
+                        help="remove one thinking block at the start of each answer before it is saved. The number of changed "
+                             "answers is printed and saved")
 
 
 def build_parser():
@@ -852,6 +907,7 @@ def build_parser():
                         help="longest wait for the reply to one request (default %d)" % TIMEOUT)
     parser.add_argument("--allow-http", action="store_true",
                         help="allow http to another machine. The key and the prompts can then be read on the way")
+    add_server_options(parser)
     group = parser.add_argument_group("options of the text screen, passed on as they are")
     group.add_argument("--baseline", help="earlier --save record of an endpoint run or of saved answers")
     group.add_argument("--min-passed", help="exit 1 below this count")
@@ -894,7 +950,7 @@ def check_paths(args, root, installed):
         raise EndpointError(" ".join(problems))
 
 
-def connect(root, address, key_env, timeout, allow_http):
+def connect(root, address, key_env, timeout, allow_http, key_header=None):
     """Return (server, address of the chat page, is it this machine). Sends nothing."""
     url, _ = read_url(address)
     local, server_host = doctor.load(root, "intoto").is_loopback(url), urlsplit(url).hostname
@@ -904,15 +960,17 @@ def connect(root, address, key_env, timeout, allow_http):
                                 "use 127.0.0.1." % server_host)
         raise EndpointError("--url uses http to another machine, so others could read the key and the prompts. "
                             "Use https, or add --allow-http.")
-    return Server(address, read_key(key_env), timeout, local), url, local
+    if key_header is not None and key_env is None:
+        raise EndpointError("--key-header needs a key from --key-env.")
+    return Server(address, read_key(key_env), timeout, local, read_header(key_header)), url, local
 
 
 def collect(args, root, installed, state):
     """Get every answer and write the answers file. Nothing is sent before all local checks have passed."""
     check_paths(args, root, installed)
-    server, url, local = connect(root, args.url, args.key_env, args.timeout, args.allow_http)
-    scripts = Scripts(root)
-    if server.leaks([args.model, url, args.save_answers]):
+    server, url, local = connect(root, args.url, args.key_env, args.timeout, args.allow_http, args.key_header)
+    scripts = Scripts(root, args.strip_thinking)
+    if server.leaks([args.model, url, args.save_answers, args.key_header]):
         raise EndpointError("the key is part of another option. Give it only in the variable of --key-env.")
     try:
         with open(args.tasks, "rb") as stream:
@@ -930,6 +988,9 @@ def collect(args, root, installed, state):
     settings = {"tasks_sha256": tasks_hash, "url": url, "model": args.model, "temperature": 0,
                 "seed": None if args.no_seed else scripts.screen.DEFAULTS["seed"], "max_tokens": args.max_tokens,
                 "stream": False}
+    # Only what differs from the default is added, so that a run without these options saves what it always saved.
+    settings.update({"strip_thinking": True} if args.strip_thinking else {})
+    settings.update({"max_tokens_field": args.max_tokens_field} if args.max_tokens_field != TOKEN_FIELDS[0] else {})
     run = state["run"] = Run(args.save_answers, scripts, tasks, settings)
     run.load()
 
@@ -964,6 +1025,8 @@ def collect(args, root, installed, state):
         place = "task %d of %d" % (number, len(tasks))
         payload = {k: settings[k] for k in ("model", "temperature", "seed", "max_tokens", "stream")
                    if settings[k] is not None}
+        if args.max_tokens_field not in payload:
+            payload[args.max_tokens_field] = payload.pop("max_tokens")
         payload["messages"] = ([{"role": "system", "content": task["system"]}] if task["system"] is not None else []) + [
             {"role": "user", "content": task["prompt"]}]
         try:
@@ -989,6 +1052,8 @@ def collect(args, root, installed, state):
                          (run.late.keys() & before, "first reported when the run was continued, after a part of the answers")):
         if names:
             note("quantcheck endpoint: %s: %s" % (words, ", ".join(sorted(names)).replace("_", " ")))
+    if args.strip_thinking:
+        note("quantcheck endpoint: --strip-thinking: %s" % thinking_words(thinking_counts(run.rows.values()), len(tasks)))
     unexplained = [str(found["task"]) for found in run.unexplained()]
     if unexplained:
         more = ", ".join(unexplained[:10]) + (" and %d more" % (len(unexplained) - 10) if len(unexplained) > 10 else "")
@@ -1007,7 +1072,7 @@ def read_reply(server, scripts, task, payload, place):
         raise EndpointError("the endpoint sent a streamed reply to %s, although none was asked for." % place, again=None)
     if "text/html" in kind.lower() or body.lstrip().startswith(b"<"):
         raise EndpointError("the endpoint answered %s with a web page, not JSON. It can be a sign-in page. Check --url."
-                            % place, again=None)
+                            % place, again=None, change=True)
     try:
         reply = scripts.screen.parse(body.decode("utf-8"))
         if server.leaks(reply):
@@ -1023,8 +1088,13 @@ def read_reply(server, scripts, task, payload, place):
         code = str(exc)
         reason = missing_text(reply, payload) if code == "expected_assistant_text" else REASONS.get(code, code)
     except (KeyError, IndexError, TypeError, ValueError, AttributeError, OverflowError, RecursionError):
-        reason = "it does not have the form of a chat completion"
-    raise EndpointError("the reply to %s cannot be used: %s." % (place, reason), again=None)
+        code, reason = None, "it does not have the form of a chat completion"
+    raise EndpointError("the reply to %s cannot be used: %s." % (place, reason), again=None,
+                        change=code == "expected_assistant_text" and hit_limit(reply))
+
+
+def hit_limit(reply):
+    return reply["choices"][0].get("finish_reason") in ("length", "max_tokens")
 
 
 def missing_text(reply, payload):
@@ -1036,13 +1106,14 @@ def missing_text(reply, payload):
     # vLLM sends null instead of a text if a model is still reasoning at the token limit.
     reason = "it has reasoning but no answer" if message.get("reasoning") or message.get("reasoning_content") else \
         REASONS["expected_assistant_text"]
-    if choice.get("finish_reason") in ("length", "max_tokens"):
+    if hit_limit(reply):
         reason += (", because it hit the limit of %d tokens first. Start again with a larger --max-tokens and a new name "
-                   "for --save-answers" % payload["max_tokens"])
+                   "for --save-answers" % next(payload[name] for name in TOKEN_FIELDS if name in payload))
     return reason
 
 
-def main(argv, root, installed):
+def main(argv, root, installed, told=None):
+    """"told" is a dict for quick and sweep. It gets the "change" of an EndpointError."""
     args = build_parser().parse_args(argv)
     if root is None:
         return cli.fail("the bundled scripts are missing. Reinstall the package.")
@@ -1057,6 +1128,8 @@ def main(argv, root, installed):
     try:
         collect(args, root, installed, state)
     except EndpointError as exc:
+        if told is not None:
+            told["change"] = exc.change
         again = " Run the same command again to continue." if exc.again and saved() else ""
         note("quantcheck endpoint: %s%s" % (exc, "" if exc.again is False else saved() + again))
         return 2

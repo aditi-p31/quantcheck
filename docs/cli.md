@@ -46,16 +46,18 @@ their usage to stderr and exit 2 without running the script.
 
 ## First check of a model
 
-`quantcheck quick --model NAME` asks a model on a running server 20 bundled tasks and shows which ones fail. It looks for the
+`quantcheck quick --model NAME` asks a model on a running server 22 bundled tasks and shows which ones fail. It looks for the
 server on this machine, or takes its address with `--base-url`. [The quick guide](quick.md) has the output and all options.
 
 `quantcheck sweep MANIFEST --out-dir FOLDER` does the same for many builds and writes one table. A baseline build,
 result files for CI and a check of the finished folder are in [the sweep guide](sweep.md).
 
 The bundled tasks are called packs. `quantcheck packs` lists them. `text`, `endpoint` and `card` take them too, as
-`--tasks builtin:NAME`. [The pack guide](packs.md) says what each pack looks for and what it does not show.
+`--tasks builtin:NAME`. [The pack guide](packs.md) says what the tasks of each pack were written to
+find and what it does not show.
 
-These commands and packs were tried with stand-in servers only, not yet with a real model.
+On 2026-12-22 `quick` and `sweep` were run with version 1 of the packs on two small real models, with Ollama 0.40.25 on one
+Mac. Version 2 of `smoke` was not run on a real model yet. [Real runs](packs.md#real-runs) has the figures and their limits.
 
 ## Check your own answers
 
@@ -160,7 +162,8 @@ differs.
 - **Models that reason first.** The reasoning counts toward the token limit, so 128 tokens can be used up
   before the answer begins. Some servers then send an empty text, which is scored as a failure. Others,
   such as vLLM with a reasoning parser, send no text at all (`null`), and the run stops. In both cases start again
-  with a larger `--max-tokens` and a new name for `--save-answers`.
+  with a larger `--max-tokens` and a new name for `--save-answers`. If the reasoning is in the answer itself, see
+  `--strip-thinking` below.
 - **Errors.** HTTP 429 and 5xx are tried up to 4 times for one task, with a pause of 2, 4 and 8 seconds or
   the pause that the server asks for. If it asks for more than 60 seconds, the run stops. Other errors
   stop it at once, and so does the HTTP 500 described above.
@@ -200,8 +203,14 @@ differs.
 - **Proxy.** For an address on another machine, a proxy from your environment or system settings is used, and a line on
   stderr names it. With `--allow-http` and an http address, that proxy can read the prompts and the key. For
   an address on this machine no proxy is used.
-- **What does not work.** A server that refuses `max_tokens` and asks for `max_completion_tokens`. An address with a
-  query, such as `?api-version=1`. A key in a header other than `Authorization: Bearer`.
+- **Other servers.** `--max-tokens-field max_completion_tokens` is for a server that refuses `max_tokens`. `--key-header NAME`
+  sends the key as it is in that header, for example `api-key`, and not as `Authorization: Bearer`. Both were tried only with
+  stand-in servers. An address with a query, such as `?api-version=1`, does not work.
+- **Removed thinking blocks.** `--strip-thinking` removes one thinking block at the start of each answer, and a separate
+  reasoning field, before the answer is saved. It is off by default. A line on stderr and `thinking_removed` in
+  `ANSWERS.run.json` say how many answers were changed. The `--save` record does not. The
+  [quick guide](quick.md#models-that-reason-first) lists the forms. It was tried only with stand-in servers, and no real model
+  that reasons first was run.
 - **A newly started server for each run.** An answer can depend on what the server was asked before. On both Ollama
   versions, 0.32.6 and 0.40.25, the same task asked a second time on the same running server got a normal finished
   answer, at temperature 0 with seed 42. On 0.40.25 the server reported 63 of the 64 prompt tokens of that second request
