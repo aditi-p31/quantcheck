@@ -3,10 +3,7 @@
 `quantcheck` is one command with several checks. To install it, you need only Python 3.9 or newer.
 
 ```sh
-git clone --depth 1 https://github.com/aditi-p31/quantcheck
-cd quantcheck
-python3 -m venv .venv && . .venv/bin/activate
-pip install .
+pip install llm-quantcheck
 quantcheck demo
 ```
 

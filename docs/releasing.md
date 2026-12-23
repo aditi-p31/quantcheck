@@ -25,10 +25,8 @@ Follow this order for the first release. Steps 1, 2 and 5 need the owner's accou
 5. **Release.** Push a tag, `v` plus the version, for example `v3.7.0`, on that commit.
    The workflow runs the checks again, builds the files and uploads them. If the environment has a reviewer, the upload waits
    for that person. A GitHub release is a separate step. It also makes a new Zenodo version.
-6. **Pages.** In `README.md` and `docs/cli.md`, put `pip install llm-quantcheck` in place of the lines from
-   `git clone` to `pip install .`, and remove "It is not on PyPI yet." In `docs/cli-reference.md`, remove the two sentences
-   about installing from a checkout before the first release. Do this in a small pull request after the upload in
-   step 5, so that nobody meets a command that fails.
+6. **Pages.** Put the new version in `docs/ci.md`, `docs/action.md` and `docs/action-reference.md` after the upload in step 5, so that
+   nobody meets a command that fails.
 7. **Test.** In a clean environment, run the first commands of both pages.
 
-For later releases, repeat steps 3 to 5 and step 7.
+For later releases, repeat steps 3 to 7.

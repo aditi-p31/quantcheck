@@ -25,10 +25,7 @@ It is not the only one. We tested 305 official Ollama tags that can write code, 
 No model, no GPU, no other packages. You need Python 3.9 or newer:
 
 ```sh
-git clone --depth 1 https://github.com/aditi-p31/quantcheck
-cd quantcheck
-python3 -m venv .venv && . .venv/bin/activate
-pip install .
+pip install llm-quantcheck
 quantcheck demo
 ```
 
@@ -84,7 +81,7 @@ Then [tell us which one it was](https://github.com/aditi-p31/quantcheck/issues/n
 - **A pass is not a promise.** The checks are short. Test the model on your own task too.
 - **`quantcheck screen` runs code that the model wrote.** Use a virtual machine or a container.
 - **Your prompts and answers stay on your computer,** unless the model you ask runs somewhere else.
-- **It is not on PyPI yet.** The PyPI package named `quantcheck` is a different project.
+- **The name is `llm-quantcheck`.** The PyPI package named `quantcheck` is a different project.
 
 **More:** [short guide](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli.md) · [all commands in detail](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli-reference.md) · [the study and its data](https://github.com/aditi-p31/quantcheck/blob/main/docs/reference.md) · [reproduce the paper](https://github.com/aditi-p31/quantcheck/blob/main/docs/reference.md#reproduce-the-papers-numbers) · [dataset](https://huggingface.co/datasets/aditiPatodiya/quantcheck-audit)
 

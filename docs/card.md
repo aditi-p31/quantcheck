@@ -11,7 +11,7 @@
 | the folder of `quantcheck compare` or of `quantcheck screen` | `quantcheck card FOLDER` |
 | a record of `quantcheck text` or `quantcheck endpoint` | `quantcheck card --tasks TASKS.jsonl RECORD.json` |
 
-You can try it with a real result that comes with QuantCheck. Run this in the folder that you cloned:
+You can try it with a real result from the repository. Run this in a clone of it:
 
 ```sh
 quantcheck card examples/intoto/qwen2.5-coder-3b-instruct-q2_K

@@ -28,7 +28,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: aditi-p31/quantcheck@FULL_COMMIT_SHA
+      - uses: aditi-p31/quantcheck@v3.7.0
         with:
           check: text
           tasks: checks/tasks.jsonl
@@ -36,15 +36,15 @@ jobs:
           min-passed: 14
 ```
 
-Replace `FULL_COMMIT_SHA` with the 40 digits of a commit of this repository that has `action.yml`. A
-version tag that contains `action.yml` exists only after the next release. The number 14 is an example.
+`v3.7.0` is the first version tag that contains `action.yml`. A tag can be moved, so for a fixed copy use the 40 digits of
+a commit in its place. The number 14 is an example.
 Choose your limit before you look at the results.
 
 The action needs Python 3.9 or newer on the runner. The `actions/setup-python` step provides it. The
 action uses `python`, or `python3` if `python` is missing or too old. If neither works, the step stops
 with exit 2 and a message.
 
-To run QuantCheck on your own machine, install it from a checkout as the [command guide](cli.md)
+To run QuantCheck on your own machine, install it as the [command guide](cli.md)
 describes. Do not install the PyPI package named `quantcheck`. It is a different project.
 
 The action runs QuantCheck directly from its own checkout. QuantCheck needs no other packages, so
@@ -60,7 +60,7 @@ Use a checkout of the same commit as in your workflow. No install is needed:
 
 ```sh
 git clone https://github.com/aditi-p31/quantcheck ../quantcheck
-git -C ../quantcheck checkout FULL_COMMIT_SHA
+git -C ../quantcheck checkout v3.7.0
 python3 ../quantcheck/harness/text_screen.py --tasks checks/tasks.jsonl --answers trusted-answers.jsonl \
     --save baseline.private.json
 ```
@@ -192,7 +192,7 @@ model server. The step `Start the model server` is yours: `sweep` starts no serv
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: aditi-p31/quantcheck
-          ref: FULL_COMMIT_SHA
+          ref: v3.7.0
           path: quantcheck
           persist-credentials: false
       - run: python -m pip install ./quantcheck

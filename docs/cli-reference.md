@@ -8,7 +8,7 @@ Install with `python3 -m pip install llm-quantcheck`. The command is `quantcheck
 `llm-quantcheck` runs the same program. Python 3.9 or newer is needed and nothing else.
 If the command `quantcheck` is not found, run `python3 -m llm_quantcheck` in its place.
 
-Before the first release on PyPI, install from a checkout of the repository, on macOS or Linux like this:
+To install from a checkout of the repository, on macOS or Linux:
 
 ```sh
 git clone https://github.com/aditi-p31/quantcheck && cd quantcheck
@@ -392,8 +392,6 @@ check. Run on 2026-12-21 with the example above, llama.cpp b10434 and Python 3.1
 Linux and Windows are not tested for this part.
 
 ## Code screen
-
-Until the package is on PyPI, write `".[code]"` in place of `"llm-quantcheck[code]"` and run the commands in a checkout.
 
 The code screen runs programs written by a model. Use a test machine or container without
 private files or credentials. Run the code screen on macOS, Linux or WSL. It does not run on

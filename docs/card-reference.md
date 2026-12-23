@@ -9,15 +9,11 @@ record, so a card of such a record starts with the measured counts.
 
 ## Get the command
 
-Install from a checkout, in a virtual environment, as the [command guide](cli.md) describes:
-
 ```sh
-git clone https://github.com/aditi-p31/quantcheck
-python3 -m pip install ./quantcheck
+python3 -m pip install llm-quantcheck
 ```
 
-Do not install the PyPI package named `quantcheck`. It is a different project. This package will be
-named `llm-quantcheck` on PyPI. It was not there on 2026-12-21.
+Do not install the PyPI package named `quantcheck`. It is a different project.
 
 ## Two examples
 

@@ -6,7 +6,6 @@ These two jobs ask your current model and a new one the same 22 easy questions. 
 
 Replace these parts:
 
-- `FULL_COMMIT_SHA`: the 40 digits of a commit of this repository that has `quantcheck sweep`
 - `MODEL-SERVER`, `MODEL-NOW`, `MODEL-NEW`: the address of your server and the names of the two models
 - `model-runner`: the tag or label of a runner that reaches the server
 
@@ -18,9 +17,7 @@ quantcheck:
   tags:
     - model-runner
   script:
-    - git clone https://github.com/aditi-p31/quantcheck quantcheck-src
-    - git -C quantcheck-src checkout FULL_COMMIT_SHA
-    - python3 -m pip install ./quantcheck-src
+    - python3 -m pip install llm-quantcheck==3.7.0
     - >-
       quantcheck sweep --baseline current
       --target "current=https://MODEL-SERVER/v1 MODEL-NOW"
@@ -45,11 +42,9 @@ pipeline {
             steps {
                 sh '''
                     set -e
-                    rm -rf quantcheck-src .venv sweep sweep.xml sweep.json
-                    git clone https://github.com/aditi-p31/quantcheck quantcheck-src
-                    git -C quantcheck-src checkout FULL_COMMIT_SHA
+                    rm -rf .venv sweep sweep.xml sweep.json
                     python3 -m venv .venv
-                    .venv/bin/python -m pip install ./quantcheck-src
+                    .venv/bin/python -m pip install llm-quantcheck==3.7.0
                     .venv/bin/quantcheck sweep --baseline current \
                       --target "current=https://MODEL-SERVER/v1 MODEL-NOW" \
                       --target "new=https://MODEL-SERVER/v1 MODEL-NEW" \
