@@ -1046,12 +1046,13 @@ class HelpTests(EndpointCase):
         self.assertEqual(self.call("endpoint")[0], 2)
 
     def test_the_documented_example_uses_real_options(self):
-        guide = (ROOT / "docs/cli.md").read_text(encoding="utf-8")
         options = {o for a in endpoint.build_parser()._actions for o in a.option_strings}
-        section = guide.split("## Ask a running server", 1)[1].split("\n## ", 1)[0]
-        used = set(re.findall(r"(?<![\w-])--[a-z-]+", section))
-        self.assertGreater(len(used), 4)
-        self.assertLessEqual(used - {"--tasks", "--answers", "--alias"}, options)  # --alias is for llama-server
+        for name in ("docs/cli.md", "docs/cli-reference.md"):
+            guide = (ROOT / name).read_text(encoding="utf-8")
+            section = guide.split("## Ask a running server", 1)[1].split("\n## ", 1)[0]
+            used = set(re.findall(r"(?<![\w-])--[a-z][a-z-]+", section))
+            self.assertGreater(len(used), 4)
+            self.assertLessEqual(used - {"--tasks", "--answers", "--alias"}, options, name)  # --alias is for llama-server
 
 
 if __name__ == "__main__":

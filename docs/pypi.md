@@ -46,8 +46,9 @@ private files or credentials.
 ## More
 
 - [Command guide](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli.md)
+- [Every option and limit](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli-reference.md)
 - [Check your own answers](https://github.com/aditi-p31/quantcheck/blob/main/examples/text/README.md)
 - [CI example](https://github.com/aditi-p31/quantcheck/blob/main/examples/ci/README.md)
-- [Full README](https://github.com/aditi-p31/quantcheck/blob/main/README.md)
+- [The study and its data](https://github.com/aditi-p31/quantcheck/blob/main/docs/reference.md)
 - [Paper](https://arxiv.org/abs/2609.05881)
 - [Browser demo](https://huggingface.co/spaces/aditiPatodiya/quantcheck)

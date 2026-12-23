@@ -45,6 +45,7 @@ path = "src/llm_quantcheck/__init__.py"
 only-include = [
     "src/llm_quantcheck",
     "docs/cli.md",
+    "docs/cli-reference.md",
     "docs/pypi.md",
     "CITATION.cff",
     "smoke_suite_v1.json",
