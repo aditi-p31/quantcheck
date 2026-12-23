@@ -58,6 +58,7 @@ only-include = [
     "docs/quick-reference.md",
     "docs/sweep.md",
     "docs/sweep-reference.md",
+    "docs/tools.md",
     "CITATION.cff",
     "smoke_suite_v1.json",
     "harness/audit.py",

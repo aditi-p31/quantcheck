@@ -35,6 +35,7 @@ NEEDS = {"text --answers": "a task file and saved answers", "verify": "a saved c
          "endpoint": "a task file and a running server. Give its address with --url",
          "quick": "a running server, see quantcheck quick --list, or llama-server for a GGUF file",
          "sweep": "running servers, see quantcheck quick --list, or llama-server for GGUF files",
+         "tools": "a running server, see quantcheck tools --list",
          "text --model": "a task file and a GGUF file", "compare": "a full-precision GGUF file and GGUF builds of it",
          "screen": "an Ollama tag", "hub ls": "a network connection, which was not tried",
          "fetch": "a network connection, which was not tried"}

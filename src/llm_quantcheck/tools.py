@@ -1,0 +1,529 @@
+"""Does a model on a running server still call tools properly? 14 easy questions with tools, one short screen of output.
+
+The questions are in tool_tasks.jsonl. The checks are in judge() and nowhere else.
+"""
+import contextlib
+import datetime
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import sys
+import textwrap
+import time
+import types
+from urllib.error import HTTPError
+
+from llm_quantcheck import __version__, card, cli, endpoint, outcome, quick, short, signs
+from llm_quantcheck.cli import note
+from llm_quantcheck.outcome import Stop
+
+DATA = cli.PACKAGE / "tool_tasks.jsonl"
+FILE, SCHEMA = "tools.private.json", "quantcheck.tools.v1"
+NOTICE = ("Private: it holds every question and every reply. The names of the models are what the server said. The model file was "
+          "not seen.")
+GUIDE = "https://github.com/aditi-p31/quantcheck/blob/main/docs/tools.md"
+SEED, MAX_TOKENS = 42, 1024  # enough for a model that thinks before a call, and an end for one that repeats itself
+ROWS, QUESTION, DID, PROBLEM = 5, 28, 22, 23  # rows and columns of the table
+NO_ANSWER = (400, 422, 500)  # the server could not answer this one question. Any other HTTP error ends the run
+GIVE_UP = 3  # so many of them before the first answer end the run too
+ID = re.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+PROBLEMS = {
+    "call_as_text": "wrote the call as text", "no_call": "no call", "cut_off": "cut off", "no_text": "no text",
+    "wrong_function": "wrong function", "broken_json": "broken JSON arguments", "missing_field": "a field is missing",
+    "unknown_field": "unknown field", "wrong_type": "wrong type", "number_as_text": "number sent as text",
+    "wrong_value": "wrong value", "too_few_calls": "too few calls", "extra_call": "extra call",
+    "call_not_needed": "call not needed", "result_not_used": "tool result not used", "server_error": "no answer"}
+# The same with the name of the field or a number.
+DETAILS = {"missing_field": "%s is missing", "unknown_field": "unknown field: %s", "wrong_type": "wrong type: %s",
+           "wrong_value": "wrong %s", "too_few_calls": "only %s calls", "server_error": "no answer, HTTP %s"}
+# A call that the server left in the text: a marker of a chat format, or JSON with a name and arguments.
+MARKS = re.compile(r"<\|?/?tool_?calls?|<function[=_]|<\|python_tag\|>|\[TOOL_CALLS\]|functools\[|<\uff5ctool|to=functions\.", re.I)
+JSON_CALL = re.compile(r"(?s)(?=.*\"(?:name|function)\"\s*:)(?=.*\"(?:arguments|parameters)\"\s*:)")
+# What servers say if they cannot take tools at all, and what helps.
+NO_TOOLS = (("--jinja", "Start llama-server with --jinja."),
+            ("enable-auto-tool-choice", "Start vLLM with --enable-auto-tool-choice and the --tool-call-parser of this model."),
+            ("does not support tools", "The chat template of this model has no place for tools."))
+
+
+# ---------------------------------------------------------------- the questions
+
+def wrong_task(task):
+    """Why a line of a task file cannot be used, or None."""
+    if set(task) != {"id", "messages", "tools", "expect"}:
+        return "a task has the fields id, messages, tools and expect"
+    if not (isinstance(task["id"], str) and ID.fullmatch(task["id"])):
+        return "id takes 1 to 64 letters, digits, dots, hyphens and underscores"
+    messages, expect = task["messages"], task["expect"]
+    if not (isinstance(messages, list) and messages and all(isinstance(m, dict) and isinstance(m.get("role"), str) for m in messages)):
+        return "messages takes a list of chat messages"
+    try:
+        known = [t["function"]["name"] for t in task["tools"] if isinstance(t["function"].get("parameters", {}), dict)]
+        if not known or len(known) != len(task["tools"]) or not all(isinstance(name, str) and name for name in known):
+            raise ValueError
+    except (KeyError, TypeError, AttributeError, ValueError):
+        return "tools takes a list of functions in the OpenAI format"
+    if isinstance(expect, dict) and set(expect) == {"text"} and isinstance(expect["text"], str) and expect["text"].strip():
+        return None
+    if isinstance(expect, dict) and set(expect) == {"calls"} and isinstance(expect["calls"], list) and all(
+            isinstance(c, dict) and set(c) == {"name", "arguments"} and c["name"] in known and isinstance(c["arguments"], dict)
+            for c in expect["calls"]):
+        return None
+    return 'expect takes {"calls": [{"name": ..., "arguments": {...}}]} with names from tools, or {"text": "..."}'
+
+
+class Questions:
+    """The bundled questions or an own file. It has the names that outcome.results() reads."""
+
+    def __init__(self, path=None):
+        data = card.read(str(path or DATA), "--tasks")
+        self.pack, self.version = (None, None) if path else ("tools", 1)
+        self.sha256, self.tasks = card.sha256(data), []
+        for number, line in enumerate(card.decode(data, "--tasks").split("\n"), 1):
+            if not line.strip():
+                continue
+            try:
+                task = card.parse(line)
+                problem = wrong_task(task)
+            except card.Refused as exc:
+                problem = str(exc)
+            if not problem and task["id"] in [t["id"] for t in self.tasks]:
+                problem = "this id is there twice"
+            if problem:
+                raise Stop("--tasks: line %d: %s. Guide: %s" % (number, problem, GUIDE))
+            self.tasks.append(task)
+        if not self.tasks:
+            raise Stop("--tasks: there is no task in this file. Guide: %s" % GUIDE)
+
+    def name(self, number):
+        return self.tasks[number]["id"]
+
+    def asked(self, name):
+        """The question in this task. It is the last message of the user."""
+        messages = next(task["messages"] for task in self.tasks if task["id"] == name)
+        found = [text_of(m.get("content")) for m in messages if m["role"] == "user"] or [""]
+        return ("After a tool result: " if messages[-1]["role"] == "tool" else "") + found[-1]
+
+
+def text_of(content):
+    """The text of a message. It can also be null or a list of parts."""
+    if isinstance(content, list):
+        content = "".join(p["text"] for p in content if isinstance(p, dict) and isinstance(p.get("text"), str))
+    return content if isinstance(content, str) else ""
+
+
+# ---------------------------------------------------------------- the checks
+
+def calls_of(message):
+    """The name and the arguments of each call, as the server sent them."""
+    calls = message.get("tool_calls")
+    found = [c.get("function") if isinstance(c, dict) else None for c in calls] if isinstance(calls, list) else []
+    return [(f.get("name"), f.get("arguments")) if isinstance(f, dict) else (None, None) for f in found]
+
+
+def arguments_of(value):
+    """The arguments as an object, or None. The API has a JSON text there, but some servers send the object itself."""
+    if value is None or isinstance(value, str) and not value.strip():
+        return {}
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (ValueError, RecursionError):
+            return None
+    return value if isinstance(value, dict) else None
+
+
+def compare(expected, got, schema, field=None):
+    """None if the value is right, else (problem, field). Case and spaces of a text do not count, and 5.0 is 5."""
+    schema = schema if isinstance(schema, dict) else {}
+    if isinstance(expected, dict):
+        if not isinstance(got, dict):
+            return "wrong_type", field
+        known = schema["properties"] if isinstance(schema.get("properties"), dict) else expected
+        missing = [key for key in expected if key not in got]
+        if missing:
+            return "missing_field", missing[0]
+        found = [compare(value, got[key], known.get(key), key) for key, value in expected.items()]
+        found += [("unknown_field", key) for key in got if key not in known and key not in expected]
+        return next(filter(None, found), None)
+    if isinstance(expected, list):
+        if not isinstance(got, list):
+            return "wrong_type", field
+        if len(got) != len(expected):
+            return "wrong_value", field
+        return next(filter(None, (compare(e, g, schema.get("items"), field) for e, g in zip(expected, got))), None)
+    number = isinstance(expected, (int, float)) and not isinstance(expected, bool)
+    if number and isinstance(got, str):
+        return "number_as_text", field
+    if number and (isinstance(got, bool) or not isinstance(got, (int, float))) or not number and type(got) is not type(expected):
+        return "wrong_type", field
+    if isinstance(expected, str) and "enum" not in schema:  # a tool takes only the exact words of an enum
+        expected, got = plain(expected), plain(got)
+    return None if got == expected else ("wrong_value", field)
+
+
+def plain(text):
+    return " ".join(text.split()).casefold()
+
+
+def wrong_call(expected, got, task):
+    name, arguments = got
+    if name != expected["name"]:
+        return "wrong_function", None
+    arguments = arguments_of(arguments)
+    if arguments is None:
+        return "broken_json", None
+    schema = next(t["function"].get("parameters") for t in task["tools"] if t["function"]["name"] == name)
+    return compare(expected["arguments"], arguments, schema)
+
+
+def is_call_text(text, task):
+    names = "|".join(re.escape(t["function"]["name"]) for t in task["tools"])
+    return bool(MARKS.search(text) or JSON_CALL.match(text) or re.search(r"(?<!\w)(?:%s)(?:\((?!\))|\s*\{)" % names, text))
+
+
+def holds(text, wanted):
+    """True if the text has these words. A number must not be a part of another number."""
+    return bool(re.search(r"(?<!\d)(?<!\d[.,])%s(?:\.0+)?(?![.,]?\d)" % re.escape(plain(wanted)), plain(text)))
+
+
+def judge(task, reply):
+    """None if the model did the right thing, else (problem, field). "reply" is None if the server gave no answer."""
+    if reply is None:
+        return "server_error", None
+    choice = reply["choices"][0]
+    message, wanted = choice["message"], task["expect"]
+    calls, text, cut = calls_of(message), text_of(message.get("content")), choice.get("finish_reason") in ("length", "max_tokens")
+    block = signs.thinking(text)
+    text = text[block[1] or len(text):] if block else text  # a block without an end has no answer after it
+    if calls and not wanted.get("calls"):
+        return "call_not_needed", None
+    if not calls:
+        if is_call_text(text, task):
+            return "call_as_text", None
+        if cut:
+            return "cut_off", None
+        if wanted.get("calls"):
+            return "no_call", None
+        if not text.strip():
+            return "no_text", None
+        return None if "calls" in wanted or holds(text, wanted["text"]) else ("result_not_used", None)
+    left = list(calls)
+    missed = []
+    for expected in wanted["calls"]:  # the order of two calls does not count
+        right = next((got for got in left if not wrong_call(expected, got, task)), None)
+        if right:
+            left.remove(right)
+        else:
+            missed.append(expected)
+    if missed and left:
+        got = next((g for g in left if g[0] == missed[0]["name"]), left[0])
+        problem = wrong_call(missed[0], got, task)
+        return ("cut_off", None) if cut and problem[0] == "broken_json" else problem
+    if missed:
+        return "too_few_calls", "%d of %d" % (len(calls), len(wanted["calls"]))
+    return ("extra_call", None) if left else None
+
+
+# ---------------------------------------------------------------- the requests
+
+class Said(outcome.Tee):
+    """stderr in the words of this command. The server search of quick and the requests of endpoint write there too."""
+
+    def write(self, text):
+        return super().write(text.replace("quantcheck quick: ", outcome.ENDPOINT))
+
+
+def our_words(text):
+    """A line of quick or endpoint without the options that this command does not have."""
+    for part in (" For a model file, use --gguf.", " A longer --timeout can help."):
+        text = text.replace(part, "")
+    return outcome.in_our_words(text, "--base-url")
+
+
+def ask(server, payload, place, first):
+    """(reply, None), or (None, HTTP status) if the server could not answer this one question."""
+    status = []
+
+    def send(*args):
+        status.clear()
+        try:
+            return endpoint.Server.send(server, *args)
+        except HTTPError as exc:
+            for words, help_text in NO_TOOLS:
+                if words in exc.start:
+                    raise Stop("the server does not take tools for this model (HTTP %d). %s" % (exc.code, help_text)) from None
+            status.append(exc.code)
+            raise
+    server.send = send
+    try:
+        body, _ = server.ask(payload, place)
+    except endpoint.EndpointError:
+        if not status or status[0] not in NO_ANSWER:
+            raise
+        if first and status[0] != 500:
+            raise Stop("the server refused %s (HTTP %d). It may not take tools for this model. Its log can say why."
+                       % (place, status[0])) from None
+        return None, status[0]
+    try:
+        reply = json.loads(body.decode("utf-8"))
+        if not isinstance(reply["choices"][0]["message"], dict):
+            raise ValueError
+    except (ValueError, KeyError, IndexError, TypeError, RecursionError):
+        raise Stop("the reply to %s is not a chat completion. Check --base-url." % place) from None
+    if server.leaks(reply):
+        raise Stop("the reply to %s repeats the key, so nothing was saved." % place)
+    return reply, None
+
+
+def ask_all(server, args, tasks):
+    """One row for each question, with the request and the reply."""
+    rows, answered, spoke = [], False, time.monotonic()
+    for number, task in enumerate(tasks, 1):
+        if time.monotonic() - spoke >= endpoint.PROGRESS:
+            spoke = time.monotonic()
+            note("quantcheck tools: %d of %d answers" % (number - 1, len(tasks)))
+        payload = {"model": args.model, "messages": task["messages"], "tools": task["tools"], "temperature": 0, "seed": SEED,
+                   "max_tokens": MAX_TOKENS, "stream": False}
+        reply, status = ask(server, payload, "question %d of %d" % (number, len(tasks)), not answered)
+        answered = answered or reply is not None
+        if not answered and number >= min(GIVE_UP, len(tasks)):
+            raise Stop("the server answered none of the first %d questions (HTTP %d). Its log can say why." % (number, status))
+        problem, field = judge(task, reply) or (None, None)
+        rows.append({"id": task["id"], "right": problem is None, "problem": problem, "detail": status or field,
+                     "request": payload, "reply": reply})
+    return rows
+
+
+def read_baseline(path, questions):
+    """Which questions were right in an earlier run. Its replies are checked again, so both runs have the same checks."""
+    data, raw = {}, card.read(path, "--baseline")
+    with contextlib.suppress(card.Refused):
+        data = card.parse(card.decode(raw, "--baseline"))
+    if data.get("schema") != SCHEMA:
+        raise Stop("--baseline: give the %s of an earlier quantcheck tools." % FILE)
+    if data.get("tasks_sha256") != questions.sha256:
+        raise Stop("--baseline: this file is about other questions. Ask the old build again with the same questions and this "
+                   "version of quantcheck.")
+    try:
+        rows = data["rows"]
+        if [row["id"] for row in rows] != [task["id"] for task in questions.tasks]:
+            raise ValueError
+        right = [judge(task, row["reply"]) is None for task, row in zip(questions.tasks, rows)]
+    except (KeyError, IndexError, TypeError, AttributeError, ValueError):
+        raise Stop("--baseline: this file is not complete. Ask the old build again.") from None
+    if not any(right):
+        raise Stop("--baseline: no tool call was right there, so there is nothing to compare with.")
+    return right
+
+
+# ---------------------------------------------------------------- the screen
+
+def did(reply):
+    """What the model did, in one line: its calls, or else its text."""
+    if reply is None:
+        return "(no answer)"
+    message = reply["choices"][0]["message"]
+    calls = []
+    for name, given in calls_of(message):
+        fields = arguments_of(given)
+        calls.append("%s %s" % (name, given) if fields is None else
+                     "%s(%s)" % (name, ", ".join("%s=%s" % (key, json.dumps(value)) for key, value in fields.items())))
+    return ", ".join(calls) or text_of(message.get("content")).strip() or "(no text)"
+
+
+def problem_words(row, own=False):
+    """The name of a field is left out for own tasks, because it can be private."""
+    name, detail = row["problem"], row["detail"]
+    return DETAILS[name] % detail if name in DETAILS and detail and not own else PROBLEMS[name]
+
+
+def table(questions, wrong, compared):
+    """At most ROWS wrong answers, one of each problem first."""
+    seen = [row["problem"] for row in wrong]
+    order = sorted(range(len(wrong)), key=lambda i: seen[:i].count(seen[i]))
+    chosen = [wrong[i] for i in sorted(order[:ROWS])]
+    head = " that passed before" if compared else ""
+    if questions.pack:
+        rows = [("Question" + head, "What the model did", "Problem")] + [
+            (textwrap.shorten(questions.asked(row["id"]), QUESTION, placeholder=" ..."), short.cut(did(row["reply"]), DID),
+             short.cut(problem_words(row), PROBLEM)) for row in chosen]
+    else:
+        rows = [("Task" + head, "Problem")] + [(row["id"], problem_words(row, True)) for row in chosen]
+    more = len(wrong) - len(chosen)
+    return short.table(rows) + (["  and %d more" % more] if more else [])
+
+
+def whole_answers(questions, wrong):
+    lines = []
+    for row in wrong:
+        lines += ["  %s: %s" % (row["id"], ascii(problem_words(row))[1:-1]),
+                  "      question: " + ascii(questions.asked(row["id"])), "      model:    " + ascii(did(row["reply"]))]
+    return lines
+
+
+def compare_command(args, path):
+    words = ["quantcheck", "tools", *(["--base-url", short.address(args.base_url)] if args.base_url else [])]
+    words += ["--key-env", shlex.quote(args.key_env)] if args.key_env else []
+    words += ["--tasks", "TASKS.jsonl"] if args.tasks else []
+    words += ["--allow-http"] if args.allow_http else []
+    return " ".join([*words, "--model", "OTHER-MODEL", "--baseline", shlex.quote(path)])
+
+
+def headline(target, before, args):
+    new, limits, gates = target["newly_failed"], {}, target["gates_failed"]
+    line = "%s: %d of %d tool calls were right" % (target["label"], target["passed"], target["tasks"])
+    line += ", %d in the baseline" % sum(before) if before else ""
+    if args.min_passed is not None:
+        limits["below_minimum"] = "at least %d must be right" % args.min_passed
+    if before:
+        limits["new_failure"] = "nothing that was right there is wrong now" if not new else "1 that was right there is wrong now" \
+            if new == 1 else "%d that were right there are wrong now" % new
+    if limits:
+        line += ". %s, %s" % ("FLAGGED" if gates else "OK", " and ".join(
+            words for gate, words in limits.items() if gate in gates or not gates))
+    return line + "."
+
+
+def hints(questions, rows):
+    """What several wrong answers have in common."""
+    count, lines = [row["problem"] for row in rows].count, []
+    number = count("call_as_text")
+    if number:
+        lines += short.wrapped("%s written as text. The chat template of this file or the tool parser of the server may be missing."
+                               % ("1 call was" if number == 1 else "%d calls were" % number))
+    number = count("cut_off")
+    if number:
+        lines.append("%s cut off at %d tokens." % ("1 answer was" if number == 1 else "%d answers were" % number, MAX_TOKENS))
+    if count("no_call") == sum(bool(task["expect"].get("calls")) for task in questions.tasks) > 0:
+        lines += short.wrapped("The model made no call at all. The server may ignore tools, or this model was not made for them.")
+    return lines
+
+
+def screen(questions, rows, target, before, args, path):
+    wrong = [row for row in rows if not row["right"]]
+    new = [row for row, right in zip(rows, before or []) if right and not row["right"]]
+    lines, old = [headline(target, before, args)], len(wrong) - len(new)
+    if wrong:
+        lines += ["", *(whole_answers(questions, wrong) if args.show_answers else table(questions, new or wrong, bool(new)))]
+        lines += ["  %d %s wrong in the baseline too." % (old, "was" if old == 1 else "were")] if before and old else []
+    else:
+        lines.append("These are easy questions. Test the model with your own tools too." if questions.pack else
+                     "The result says nothing beyond your own tasks.")
+    found = hints(questions, rows)
+    lines += [*([""] if found else []), *found, "", "All answers: " + shlex.quote(path)]
+    if wrong and not args.show_answers:
+        lines.append("Add %s--show-answers to read whole answers." % ("a new --out-dir and " if args.out_dir else ""))
+    if target["passed"] and not before:
+        lines += ["", "Compare another build with this one:", "  " + compare_command(args, path)]
+    return lines
+
+
+# ---------------------------------------------------------------- the command
+
+def build_parser():
+    parser = outcome.Parser(
+        prog="quantcheck tools", allow_abbrev=False,
+        description="Check if a model on a running OpenAI-compatible server still calls tools (functions) properly. It asks 14 easy "
+                    "questions and shows what went wrong: no call, a call written as text, a wrong function or wrong arguments. "
+                    "No tool is run.",
+        epilog="Without --base-url, only servers at the default ports of this machine are asked. Exit codes: 0 done, 1 below "
+               "--min-passed or worse than --baseline, 2 no result. Guide: " + GUIDE)
+    parser.set_defaults(key_header=None, timeout=endpoint.TIMEOUT, include_answers=False, min_system_passed=None, max_newly_failed=None)
+    parser.add_argument("--model", metavar="NAME", help="model name on the server")
+    parser.add_argument("--list", action="store_true", help="print the models that the server reports, and stop")
+    parser.add_argument("--base-url", metavar="URL", help="address of the server, for example http://127.0.0.1:11434/v1")
+    parser.add_argument("--key-env", metavar="NAME", help="name of the environment variable that holds the API key")
+    parser.add_argument("--allow-http", action="store_true",
+                        help="allow http to another machine. The key and the questions can then be read on the way")
+    parser.add_argument("--baseline", metavar="FILE",
+                        help="%s of an earlier run. Exit 1 if something is wrong that was right there" % FILE)
+    parser.add_argument("--min-passed", type=endpoint.positive(int), metavar="N", help="exit 1 below this count (default: no limit)")
+    parser.add_argument("--tasks", metavar="FILE", help="your own tools and questions, see the guide")
+    parser.add_argument("--show-answers", action="store_true", help="print each wrong answer as a whole")
+    parser.add_argument("--out-dir", metavar="DIR", help="folder for %s (default: a new quantcheck-tools-TIME)" % FILE)
+    parser.add_argument("--json", metavar="FILE", help="new JSON summary for CI, without questions and answers")
+    parser.add_argument("--junit", metavar="FILE", help="new JUnit XML for CI, without questions and answers")
+    return parser
+
+
+def connect(args, root):
+    """The server, after a look at its model list."""
+    url, listed = quick.find_server(args, root)
+    quick.choose_model(args.model, listed)
+    server, chat, local = endpoint.connect(root, url, args.key_env, args.timeout, args.allow_http)
+    if not local:
+        proxy = endpoint.read_proxy(chat)
+        note("quantcheck tools: %s is not this machine. The questions are sent there%s" % (
+            server.host, " through the proxy " + proxy if proxy else ""))
+    return server
+
+
+def check(args, root, installed):
+    begun, questions = endpoint.now(), Questions(args.tasks)
+    outcome.check_minimum(args.min_passed, questions)
+    outcome.new_files({"--junit": args.junit, "--json": args.json}, root, installed, (), args.out_dir, (FILE,))
+    before = read_baseline(args.baseline, questions) if args.baseline is not None else None
+    if args.out_dir and os.path.lexists(os.path.join(args.out_dir, FILE)):
+        raise Stop("--out-dir already holds a run. Give a new folder.")
+    name = datetime.datetime.now(datetime.timezone.utc).strftime("quantcheck-tools-%Y%m%dT%H%M%SZ")
+    free = (n for n in (name, *("%s-%d" % (name, i) for i in range(2, 100))) if not os.path.lexists(n))  # runs in one second
+    place = types.SimpleNamespace(out_dir=args.out_dir or next(free))
+    quick.make_folder(place, root, installed, look=True)
+    target = {"label": outcome.shown(args.model) or card.NO_NAME, "state": "no_answer", "reason": "", "tasks": None, "passed": None,
+              "newly_failed": None, "result": None, "gates_failed": [], "failures": []}
+
+    def finish(code):
+        outcome.write_results(outcome.results(args, "tools", questions, args.min_passed, outcome.STORED if before else None,
+                                              [target], code, (begun, endpoint.now())))
+        return code
+
+    folder, made = None, False
+    try:
+        server = connect(args, root)
+        folder, made = quick.make_folder(place, root, installed)
+        note("quantcheck tools: " + short.asking(target["label"], questions) + "\n")
+        rows = ask_all(server, args, questions.tasks)
+        passed = sum(row["right"] for row in rows)
+        names = sorted({str(row["reply"]["model"]) for row in rows if row["reply"] and row["reply"].get("model")})
+        path = Path(folder, FILE)
+        outcome.write(path, quick.as_json({
+            "schema": SCHEMA, "notice": NOTICE, "quantcheck": __version__, "started_utc": begun, "finished_utc": endpoint.now(),
+            "url": server.url, "model_requested": args.model, "models_reported": names, "tasks_sha256": questions.sha256,
+            "questions": len(rows), "right": passed, "rows": rows}))
+    except (Stop, endpoint.EndpointError, card.Refused) as exc:
+        target["reason"] = outcome.plain(our_words(str(exc)))
+        note("quantcheck tools: no result. " + our_words(getattr(exc, "new", None) or str(exc)))
+        return finish(2)
+    finally:
+        if made and not os.listdir(folder):
+            os.rmdir(folder)
+    was = before or [None] * len(rows)
+    failures = [{"number": number, "task": row["id"], "codes": [row["problem"]], "newly_failed": right, "written_to_find": []}
+                for number, (row, right) in enumerate(zip(rows, was), 1) if not row["right"]]
+    new = sum(f["newly_failed"] for f in failures) if before else None
+    gates = ["below_minimum"] if args.min_passed is not None and passed < args.min_passed else []
+    gates += ["new_failure"] if new else []
+    target.update(state="answered", tasks=len(rows), passed=passed, newly_failed=new, gates_failed=gates, failures=failures,
+                  result="flagged" if gates else "measured" if args.min_passed is None and not before else "within_limits")
+    print("\n".join(screen(questions, rows, target, before, args, path.as_posix())))
+    sys.stdout.flush()
+    return finish(int(bool(gates)))
+
+
+def main(argv, root, installed):
+    args = build_parser().parse_args(argv)
+    if root is None:
+        return cli.fail("the bundled scripts are missing. Reinstall the package.")
+    with contextlib.redirect_stderr(Said(sys.stderr, "--base-url", short="quantcheck tools")):
+        try:
+            return quick.list_models(args, root) if args.list else check(args, root, installed)
+        except (Stop, endpoint.EndpointError, card.Refused) as exc:
+            note("quantcheck tools: " + our_words(str(exc)))
+        except OSError as exc:
+            note("quantcheck tools: " + outcome.cannot_write(exc))
+        except KeyboardInterrupt:
+            note("quantcheck tools: stopped.")
+            return 130
+    return 2

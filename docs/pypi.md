@@ -36,6 +36,7 @@ my-model: 0 of 22 easy tasks passed. FLAGGED, at least 17 must pass.
 | You want to | Use |
 |---|---|
 | Check several builds in one table | [`quantcheck sweep`](https://github.com/aditi-p31/quantcheck/blob/main/docs/sweep.md) |
+| See if a model still calls tools properly | [`quantcheck tools`](https://github.com/aditi-p31/quantcheck/blob/main/docs/tools.md) |
 | Ask a running server your own questions | [`quantcheck endpoint`](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli.md#ask-a-running-server) |
 | Check answers that you saved | [`quantcheck text`](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli.md#check-answers-that-you-saved) |
 | Compare a GGUF file with its full-precision original | [`quantcheck compare`](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli.md#compare-a-quantized-file-with-its-original) |

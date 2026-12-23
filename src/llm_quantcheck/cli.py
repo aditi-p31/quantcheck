@@ -106,7 +106,7 @@ ALIASES = {"verify-run": "verify"}
 GROUPS = (
     ("No model needed", ("demo", "verify", "digests", "text", "convert-chat", "check-exports", "review", "card",
                          "doctor", "packs")),
-    ("Needs a running model server", ("endpoint", "quick", "sweep")),
+    ("Needs a running model server", ("endpoint", "quick", "sweep", "tools")),
     ("Files on the Hugging Face Hub", ("hub ls", "fetch")),
     ("Needs llama.cpp", ("compare", "text --model")),
     ("Needs Ollama and evalplus", ("screen",)),
@@ -121,6 +121,7 @@ SUMMARIES = {
     "packs": "list the bundled task files, or print the path of one",
     "quick": "first check of one model with a bundled task pack",
     "sweep": "the same tasks on many builds, one after another, in one table",
+    "tools": "check if a model still calls tools (functions) properly",
     "text --model": "run your own tasks on one GGUF, a local file or an hf: input",
 }
 
@@ -534,6 +535,9 @@ def main(argv=None):
     if name == "sweep":
         from llm_quantcheck import sweep
         return sweep.main(args, root, installed)
+    if name == "tools":
+        from llm_quantcheck import tools
+        return tools.main(args, root, installed)
     if name == "doctor":
         from llm_quantcheck import doctor
         return doctor.main(args, root, installed)
