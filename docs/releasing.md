@@ -24,8 +24,8 @@ Follow this order for the first release. Steps 1, 2 and 5 need the owner's accou
    through a pull request, a push to `main` or the "Run workflow" button.
 5. **Release.** Publish a GitHub release with the tag `v` plus the version, for example `v3.7.0`.
    The workflow runs the checks again, builds the files and uploads them after the review.
-6. **Pages.** In `README.md` and `docs/cli.md`, put `pip install llm-quantcheck` in place of the two lines with
-   `git clone` and `pip install .`, and remove "It is not on PyPI yet." In `docs/cli-reference.md`, remove the sentence
+6. **Pages.** In `README.md` and `docs/cli.md`, put `pip install llm-quantcheck` in place of the lines from
+   `git clone` to `pip install .`, and remove "It is not on PyPI yet." In `docs/cli-reference.md`, remove the two sentences
    about installing from a checkout before the first release. Do this in a small pull request after the upload in
    step 5, so that nobody meets a command that fails.
 7. **Test.** In a clean environment, run the first commands of both pages.

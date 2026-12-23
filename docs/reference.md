@@ -1,6 +1,6 @@
 # QuantCheck reference
 
-Every option, rule and limit. New here? Start with the [front page](../README.md).
+The study, its data and the scripts in detail. New here? Start with the [front page](../README.md).
 
 [![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24211655.svg)](https://doi.org/10.5281/zenodo.24211655)
 

@@ -16,7 +16,7 @@ On macOS, EvalPlus cannot set its memory limit and every test then fails silentl
 script sets EVALPLUS_MAX_MEMORY_BYTES=-1 there unless you set it yourself; the run record
 notes the value. The reference self-test screens for this failure.
 
-Run it with the Python that has EvalPlus 0.3.1 installed (see the README quick start), with
+Run it with the Python that has EvalPlus 0.3.1 installed (see docs/reference.md), with
 the Ollama server running on this machine:
   .venv/bin/python harness/screen_intoto.py --tag qwen2.5-coder:3b-instruct-q3_K_M \\
       --out-dir my-record --evaluator-id https://github.com/YOUR-NAME
@@ -205,7 +205,7 @@ def main(argv=None):
     if not all(os.path.isfile(os.path.join(bin_dir, name))
                for name in ("evalplus.evaluate", "evalplus.sanitize")):
         sys.exit(f"EvalPlus evaluate and sanitize commands are required next to {sys.executable}; run this with the Python "
-                 "that has evalplus==0.3.1 installed (see the README quick start)")
+                 "that has evalplus==0.3.1 installed (see docs/reference.md)")
     import evalplus
     from evalplus.data import get_human_eval_plus
     if evalplus.__version__ != "0.3.1":

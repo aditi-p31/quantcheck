@@ -1,10 +1,12 @@
 # Test a model from the command line
 
-`quantcheck` is one command with several checks. It needs Python 3.9 or newer and nothing else.
+`quantcheck` is one command with several checks. To install it, you need only Python 3.9 or newer.
 
 ```sh
 git clone --depth 1 https://github.com/aditi-p31/quantcheck
-cd quantcheck && pip install .
+cd quantcheck
+python3 -m venv .venv && . .venv/bin/activate
+pip install .
 quantcheck demo
 ```
 
@@ -16,11 +18,11 @@ quantcheck demo
 | Compare a quantized GGUF file with its original | `quantcheck compare` |
 | Test a code model in Ollama | `quantcheck screen` |
 
-`quantcheck COMMAND --help` shows the options.
+`compare` and `screen` need other programs, and `quantcheck doctor` names them. `quantcheck COMMAND --help` shows the options.
 
 ## Ask a running server
 
-This works with any server that speaks the OpenAI chat format, such as Ollama, vLLM or llama.cpp. Write your questions and the answers you expect, one per line. Then give the address and the name of your model:
+This works with most servers that speak the OpenAI chat format. We tried it with Ollama and llama.cpp. Write your questions and the answers you expect, one per line. Then give the address and the name of your model. For Ollama the address is `http://127.0.0.1:11434/v1`.
 
 ```sh
 printf '%s\n' '{"id":"route","prompt":"Return the queue name BILLING only.","checks":{"exact":"BILLING"}}' > tasks.jsonl
@@ -28,7 +30,7 @@ quantcheck endpoint --tasks tasks.jsonl --url http://127.0.0.1:8080/v1 --model m
     --save-answers answers.jsonl --min-passed 1
 ```
 
-`"status": "within_limits"` means that enough answers were right.
+`"status": "within_limits"` means that enough answers were right. What the model said is in `answers.jsonl`.
 
 **Did the new model get worse?** Save a record of the old one, then compare:
 
@@ -53,7 +55,7 @@ Does the server need a key? Put it in an environment variable and name that vari
 quantcheck text --tasks tasks.jsonl --answers answers.jsonl --min-passed 1
 ```
 
-[The format of the answers, and all rules for a right answer](../examples/text/README.md).
+Read about [the format of the answers](../examples/text/README.md#test-your-own-service-without-moving-data) and [all rules for a right answer](../examples/text/CONTRACT.md).
 
 ## Compare a quantized file with its original
 
@@ -68,4 +70,4 @@ quantcheck compare \
 
 If llama.cpp is not on your `PATH`, add `--llama-bin FOLDER`. For files on your disk, give their paths instead of `hf:...`. Exit code 1 means that the quantized file is much worse at predicting your text.
 
-**More:** [every command, option and limit](cli-reference.md)
+**More:** [all commands in detail](cli-reference.md)

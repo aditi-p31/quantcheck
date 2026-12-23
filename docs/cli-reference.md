@@ -1,6 +1,6 @@
 # Command reference
 
-Every command, option, rule and limit. New here? Start with the [short guide](cli.md).
+All commands in detail. New here? Start with the [short guide](cli.md).
 
 Install with `pip install llm-quantcheck`. The command is `quantcheck`. The longer name
 `llm-quantcheck` runs the same program. Python 3.9 or newer is needed and nothing else.
@@ -346,6 +346,8 @@ check. Run on 2026-12-21 with the example above, llama.cpp b10434 and Python 3.1
 Linux and Windows are not tested for this part.
 
 ## Code screen
+
+Until the package is on PyPI, write `".[code]"` in place of `"llm-quantcheck[code]"` and run the commands in a checkout.
 
 The code screen runs programs written by a model. Use a test machine or container without
 private files or credentials. Run the code screen on macOS, Linux or WSL. It does not run on
