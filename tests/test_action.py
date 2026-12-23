@@ -307,7 +307,7 @@ class FileTests(unittest.TestCase):
                 self.assertLessEqual(set(used["with"]), set(defaults))
 
     def test_guide_lists_every_input_and_output(self):
-        guide = (ROOT / "docs/action.md").read_text(encoding="utf-8")
+        guide = (ROOT / "docs/action-reference.md").read_text(encoding="utf-8")
         text = (ROOT / "action.yml").read_text(encoding="utf-8")
         outputs = re.findall(r"(?m)^  ([\w-]+):$", text.split("\noutputs:\n", 1)[1].split("\nruns:", 1)[0])
         self.assertEqual(len(outputs), 8)

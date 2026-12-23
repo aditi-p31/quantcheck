@@ -115,7 +115,7 @@ class ContentTests(PackCase):
 
 class CommandTests(PackCase):
     def test_the_list(self):
-        code, out, err = self.call("packs")
+        code, out, err = self.call("packs", "--details")
         self.assertEqual((code, err), (0, ""))
         for name in NAMES:
             digest = hashlib.sha256(packs.path(name).read_bytes()).hexdigest()
@@ -126,6 +126,12 @@ class CommandTests(PackCase):
         self.assertIn("17 of 22 in quantcheck quick", out)
         self.assertIn("a low count on this pack is not a sign of a defect", out)
         self.assertNotIn("health", out)
+        code, out, err = self.call("packs")
+        self.assertEqual((code, err, out.count("\n")), (0, "", 5))
+        self.assertTrue(out.startswith("smoke    22 easy questions: does the model work at all?\nformat   12 strict questions: "), out)
+        for line in out.splitlines()[-2:]:
+            command = line.split(": quantcheck ")[1]
+            self.assertEqual(self.call(*command.split())[0], 0)
         found = json.loads(self.call("packs", "--json")[1])
         self.assertEqual({n: p["count"] for n, p in found["packs"].items()}, {"smoke": 22, "format": 12})
         self.assertEqual({n: p["version"] for n, p in found["packs"].items()}, {"smoke": 2, "format": 1})
@@ -141,8 +147,20 @@ class CommandTests(PackCase):
         self.assertIn("asks a model on a running server %d bundled tasks" % len(self.tasks("smoke")), guide)
 
     def test_show(self):
-        for name in ("smoke", "builtin:smoke"):
-            self.assertEqual(self.call("packs", "show", name), (0, str(packs.path("smoke")) + "\n", ""))
+        for name in NAMES:
+            code, out, err = self.call("packs", "show", "builtin:" + name)
+            self.assertEqual((code, out, err), self.call("packs", "show", name))
+            self.assertEqual((code, err, out.rstrip("\n").rsplit(": ", 1)[1]), (0, "", str(packs.path(name))))
+            text = out[:out.rindex("\n\n")]
+            self.assertTrue(text.isascii())
+            lines = [line[4:] for line in text.split("\n")]
+            want = []
+            for task in self.tasks(name):
+                want += (["System: " + task["system"]] if "system" in task else []) + [task["prompt"]]
+            self.assertEqual(len(lines), len(want))
+            for line, words in zip(lines, want):
+                self.assertTrue(line == words or not words.isascii(), words)
+            self.assertEqual(sum(not words.isascii() for words in want), int(name == "smoke"))  # the Spanish one
         code, out, err = self.call("packs", "show", "nope")
         self.assertEqual((code, out, err.count("\n")), (2, "", 1))
 

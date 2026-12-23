@@ -1,4 +1,4 @@
-"""The first check of one model: a bundled task pack, a running server or one GGUF file, one screen of output."""
+"""The first check of one model: a bundled task pack, a running server or one GGUF file, one short screen of output."""
 import contextlib
 import datetime
 import http.client
@@ -11,12 +11,12 @@ import sys
 import threading
 import time
 
-from llm_quantcheck import __version__, card, cli, endpoint, outcome, packs, reasons, signs
+from llm_quantcheck import __version__, card, cli, endpoint, outcome, packs, reasons, short, signs
 from llm_quantcheck.cli import note
 from llm_quantcheck.outcome import Stop
 
 HOST = "127.0.0.1"
-# Default ports, read in the documentation or source of each program on 2026-12-22. docs/quick.md has the links.
+# Default ports, read in the documentation or source of each program on 2026-12-22. docs/quick-reference.md has the links.
 PORTS = (
     (11434, "Ollama"),
     (1234, "LM Studio"),
@@ -258,6 +258,9 @@ def build_parser():
     parser.add_argument("--list", action="store_true", help="print the models that the server reports, and stop")
     parser.add_argument("--show-answers", action="store_true",
                         help="print the prompt and the answer of each failed task on the screen")
+    parser.add_argument("--details", action="store_true",
+                        help="print everything that was measured: all rule names, limits and signs, what the server says about "
+                             "itself, and the card")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--pack", metavar="NAME", help="bundled task pack (default smoke). See quantcheck packs")
     group.add_argument("--tasks", metavar="FILE", help="your own task file in place of a pack")
@@ -276,7 +279,11 @@ def build_parser():
 
 def make_folder(args, root, installed, look=False):
     """Return (folder, True if this run made it). With "look" the same is checked and nothing is made."""
-    folder = args.out_dir or datetime.datetime.now(datetime.timezone.utc).strftime("quantcheck-quick-%Y%m%dT%H%M%SZ")
+    folder = first = args.out_dir or datetime.datetime.now(datetime.timezone.utc).strftime("quantcheck-quick-%Y%m%dT%H%M%SZ")
+    number = 1
+    while not args.out_dir and os.path.lexists(folder):  # an earlier run in the same second
+        number += 1
+        folder = "%s-%d" % (first, number)
     if installed and cli.inside(folder, root.parent):
         raise Stop("refusing to write inside the installed package. Give an --out-dir outside it.")
     made = not os.path.lexists(folder)
@@ -382,8 +389,10 @@ def check(args, root, installed):
     record, run_file = Path(folder, "record.private.json"), Path(folder, RUN_FILE)
     try:
         if target:
+            if not args.details:
+                note("quantcheck quick: " + short.asking(row["label"], suite), "")
             outcome.server_record(root, installed, suite, target, Path(folder, "answers.jsonl"), record, options, "--base-url",
-                                  "Run %s again" % same, outcome.environment())
+                                  "Run %s again" % same, outcome.environment(), None if args.details else "quantcheck quick")
             copied = baseline and outcome.replayed(Path(folder, "answers.jsonl"), record, baseline)
             if copied == outcome.ONE_ID:
                 note("quantcheck quick: " + copied)
@@ -437,9 +446,13 @@ def check(args, root, installed):
                failures=outcome.with_answers(suite, record, failures) if args.include_answers else failures)
     outcome.with_system_limit(row, args.min_system_passed)
     full = outcome.with_answers(suite, record, failures) if args.show_answers else failures
-    lines = report_lines(suite, report, full, minimum, default, args, shown, unexplained, row)
-    print("\n".join([first, *lines, "", text, *next_lines(suite, folder, minimum, args.baseline, "server" if target else "file",
-                                                          block_new)]))
+    if args.details:
+        lines = [first, *report_lines(suite, report, full, minimum, default, args, shown, unexplained, row), "", text,
+                 *next_lines(suite, folder, minimum, args.baseline, "server" if target else "file", block_new)]
+    else:
+        lines = short.quick_lines(suite, dict(row, recovered=report.get("recovered")), full, outcome.answers_of(record), minimum,
+                                  args, advice(args), unexplained, record.as_posix())
+    print("\n".join(lines))
     sys.stdout.flush()
     return finish(int(bool(row["gates_failed"])), folder, (run["started_utc"], run["finished_utc"]))
 

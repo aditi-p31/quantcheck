@@ -1,9 +1,9 @@
-# Publishes to PyPI when a GitHub release is published. No token is stored anywhere.
+# Publishes to PyPI when a version tag such as v3.7.0 is pushed. No token is stored anywhere.
 # The one-time setup and the order of the steps are in docs/releasing.md.
 name: publish
 on:
-  release:
-    types: [published]
+  push:
+    tags: ['v[0-9]*']
 permissions:
   contents: read
 jobs:

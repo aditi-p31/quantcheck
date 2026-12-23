@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "src"))
 import llm_quantcheck  # noqa: E402
 from llm_quantcheck import cli  # noqa: E402
 
-WHEEL_LIMIT = 250_000  # bytes. With quick, sweep, card and the task packs the wheel measures 212 kB.
+WHEEL_LIMIT = 250_000  # bytes. With quick, sweep, card, the packs and the answers of the demo the wheel measures 222 kB.
 SCRIPTS = "Scripts" if os.name == "nt" else "bin"
 EXE = ".exe" if os.name == "nt" else ""
 # Written out here on purpose, so a missing or stray file in pyproject.toml is noticed.
@@ -58,9 +58,11 @@ BUNDLED = [
     "rerun-2026-10/scripts/score_runs.py",
     "smoke_suite_v1.json",
 ]
-MODULES = ["__init__.py", "__main__.py", "card.py", "cli.py", "doctor.py", "endpoint.py", "hub.py", "outcome.py",
-           "packs.py", "quick.py", "reasons.py", "signs.py", "sweep.py"]
+MODULES = ["__init__.py", "__main__.py", "card.py", "cli.py", "demo.py", "doctor.py", "endpoint.py", "hub.py", "outcome.py",
+           "packs.py", "quick.py", "reasons.py", "short.py", "signs.py", "sweep.py"]
 PACK_FILES = ["format.jsonl", "packs.json", "smoke.jsonl"]
+DEMO_FILES = ["damaged.jsonl", "unchanged.jsonl"]
+GUIDES = [name + end for name in ("action", "card", "cli", "packs", "quick", "sweep") for end in (".md", "-reference.md")]
 
 
 def clean_env():
@@ -85,7 +87,7 @@ def new_env(folder, cwd):
 
 
 class OneAnswer(BaseHTTPRequestHandler):
-    """A stand-in endpoint that answers every chat request with BILLING."""
+    """A stand-in endpoint that answers every chat request with Paris."""
 
     def log_message(self, *_):
         pass
@@ -102,7 +104,7 @@ class OneAnswer(BaseHTTPRequestHandler):
     def do_POST(self):
         model = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["model"]
         self.answer(200, json.dumps({"object": "chat.completion", "id": "1", "model": model, "choices": [
-            {"index": 0, "message": {"role": "assistant", "content": "BILLING"}, "finish_reason": "stop"}]}).encode())
+            {"index": 0, "message": {"role": "assistant", "content": "Paris"}, "finish_reason": "stop"}]}).encode())
 
 
 def snapshot(folder):
@@ -148,13 +150,15 @@ class WheelInstallTests(unittest.TestCase):
                          MODULES)
         prefix = "llm_quantcheck/task_packs/"
         self.assertEqual(sorted(n[len(prefix):] for n in names if n.startswith(prefix)), PACK_FILES)
+        prefix = "llm_quantcheck/demo_answers/"
+        self.assertEqual(sorted(n[len(prefix):] for n in names if n.startswith(prefix)), DEMO_FILES)
         self.assertLess(self.wheel.stat().st_size, WHEEL_LIMIT)
         with tarfile.open(self.sdist) as archive:
             packed = {n.partition("/")[2] for n in archive.getnames()}
         self.assertFalse([n for n in packed if n.startswith(("results", "tests", "action.yml", ".github"))])
-        self.assertLessEqual({*BUNDLED, "docs/action.md", "docs/card.md", "docs/ci.md", "docs/cli.md", "docs/packs.md", "docs/pypi.md",
-                              "docs/quick.md", "docs/sweep.md", *("src/llm_quantcheck/task_packs/" + n for n in PACK_FILES)},
-                             packed)
+        self.assertLessEqual({*BUNDLED, "docs/ci.md", "docs/pypi.md", *("docs/" + n for n in GUIDES),
+                              *("src/llm_quantcheck/task_packs/" + n for n in PACK_FILES),
+                              *("src/llm_quantcheck/demo_answers/" + n for n in DEMO_FILES)}, packed)
 
     def test_bundled_data_and_modules_are_usable(self):
         repo = self.package / "_repo"
@@ -177,7 +181,8 @@ class WheelInstallTests(unittest.TestCase):
         self.assertEqual(run(self.python, "-m", "llm_quantcheck", "--version", cwd=self.empty), version)
 
         def visit():
-            self.assertEqual(json.loads(run(self.command, "demo", cwd=self.empty))["newly_failed"], 1)
+            self.assertIn("damaged file: 0 of 22 easy tasks passed.", run(self.command, "demo", cwd=self.empty))
+            self.assertEqual(json.loads(run(self.command, "demo", "text", cwd=self.empty))["newly_failed"], 1)
             data = json.loads(run(self.command, "demo", "code", cwd=self.empty))
             self.assertEqual((data["decision"], data["n_pass"], data["n_tasks"]), ("review_required", 0, 15))
             self.assertIn("Self-test passed", run(self.command, "demo", "ci", cwd=self.empty))
@@ -196,9 +201,9 @@ class WheelInstallTests(unittest.TestCase):
         self.assertEqual(list(self.empty.iterdir()), [])
 
     def test_packs_from_an_empty_folder(self):
-        listing = run(self.command, "packs", cwd=self.empty)
+        listing = run(self.command, "packs", "--details", cwd=self.empty)
         for name in ("smoke", "format"):
-            path = Path(run(self.command, "packs", "show", name, cwd=self.empty).strip())
+            path = Path(run(self.command, "packs", "show", name, cwd=self.empty).strip().rsplit(": ", 1)[1])
             self.assertEqual(path, self.package / "task_packs" / (name + ".jsonl"))
             self.assertEqual(path.read_bytes(), (ROOT / "src/llm_quantcheck/task_packs" / path.name).read_bytes())
             self.assertIn(hashlib.sha256(path.read_bytes()).hexdigest(), listing)
@@ -210,8 +215,8 @@ class WheelInstallTests(unittest.TestCase):
         self.assertEqual(list(self.empty.iterdir()), [])
 
     def test_card_of_the_bundled_code_record(self):
-        """The example block in docs/card.md, made and checked by the installed command in an empty folder."""
-        guide = (ROOT / "docs/card.md").read_text(encoding="utf-8")
+        """The example block in docs/card-reference.md, made and checked by the installed command in an empty folder."""
+        guide = (ROOT / "docs/card-reference.md").read_text(encoding="utf-8")
         example = guide.split("```markdown\n", 1)[1].split("```", 1)[0]
         record = self.package / "_repo" / cli.RECORD
         self.assertEqual(run(self.command, "card", record, cwd=self.empty), example)

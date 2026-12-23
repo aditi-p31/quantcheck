@@ -165,7 +165,7 @@ class CommandTableTests(unittest.TestCase):
 class CheckoutTests(unittest.TestCase):
     def test_text_demo(self):
         with tempfile.TemporaryDirectory() as work:
-            proc = quantcheck("demo", cwd=work)
+            proc = quantcheck("demo", "text", cwd=work)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         data = json.loads(proc.stdout)
         self.assertEqual([data[k] for k in ("passed", "newly_failed", "recovered", "gate_exit")], [2, 1, 1, 1])

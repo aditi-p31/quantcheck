@@ -26,7 +26,7 @@ If both are installed, use the `llm-quantcheck` command to be sure you run this 
 
 Start with `quantcheck demo`, then `quantcheck doctor`. The doctor lists what is ready on
 your machine, what each sub-command needs, and one fix for each missing part. It contacts only a local Ollama server and the
-[ports on 127.0.0.1 that `quick` tries](quick.md#which-server-is-used). `quantcheck quick --list` shows the models of a
+[ports on 127.0.0.1 that `quick` tries](quick-reference.md#which-server-is-used). `quantcheck quick --list` shows the models of a
 running server.
 
 ## Sub-commands
@@ -39,7 +39,8 @@ their usage to stderr and exit 2 without running the script.
 
 | Command | Script in a checkout | Needs |
 |---|---|---|
-| `quantcheck demo` | `examples/text/demo.py` | nothing |
+| `quantcheck demo` | the saved answers of a real model, before and after its file was damaged on purpose, scored by `harness/text_screen.py` | nothing |
+| `quantcheck demo text` | `examples/text/demo.py` | nothing |
 | `quantcheck demo code` | `harness/intoto.py verify-run examples/intoto/qwen2.5-coder-3b-instruct-q2_K` | nothing |
 | `quantcheck demo ci` | `examples/text/ci/demo.py` | nothing |
 | `quantcheck verify DIR` | `harness/intoto.py verify-run DIR` | nothing |
@@ -65,19 +66,19 @@ their usage to stderr and exit 2 without running the script.
 ## First check of a model
 
 `quantcheck quick --model NAME` asks a model on a running server 22 bundled tasks and shows which ones fail. It looks for the
-server on this machine, or takes its address with `--base-url`. [The quick guide](quick.md) has the output and all options.
+server on this machine, or takes its address with `--base-url`. [The quick reference](quick-reference.md) has the output and all options.
 
 `quantcheck sweep MANIFEST --out-dir FOLDER` does the same for many builds and writes one table. A baseline build,
-result files for CI and a check of the finished folder are in [the sweep guide](sweep.md). [The CI guide](ci.md) has
+result files for CI and a check of the finished folder are in [the sweep reference](sweep-reference.md). [The CI guide](ci.md) has
 examples for GitLab CI and Jenkins.
 
 The bundled tasks are called packs. `quantcheck packs` lists them. `text`, `endpoint` and `card` take them too, as
-`--tasks builtin:NAME`. [The pack guide](packs.md) says what the tasks of each pack were written to
+`--tasks builtin:NAME`. [The pack reference](packs-reference.md) says what the tasks of each pack were written to
 find and what it does not show.
 
 On 2026-12-22 `quick` and `sweep` were run on two sizes of one small real model on one Mac: through Ollama 0.40.25, and on GGUF
 files with `llama-server` of llama.cpp b10434. No other model family, no hosted server, and nothing on Linux or Windows was run.
-[Real runs](packs.md#real-runs) has the figures and their limits.
+[Real runs](packs-reference.md#real-runs) has the figures and their limits.
 
 ## Check your own answers
 
@@ -282,7 +283,7 @@ differs.
 - **Removed thinking blocks.** `--strip-thinking` removes one thinking block at the start of each answer, and a separate
   reasoning field, before the answer is saved. It is off by default. A line on stderr and `thinking_removed` in
   `ANSWERS.run.json` say how many answers were changed. The `--save` record does not. The
-  [quick guide](quick.md#models-that-reason-first) lists the forms. It was tried only with stand-in servers, and no real model
+  [quick guide](quick-reference.md#models-that-reason-first) lists the forms. It was tried only with stand-in servers, and no real model
   that reasons first was run.
 - **A newly started server for each run.** An answer can depend on what the server was asked before. On both Ollama
   versions, 0.32.6 and 0.40.25, the same task asked a second time on the same running server got a normal finished
@@ -423,7 +424,7 @@ the measured counts. If you give the limits of the run as options, a second para
 and says that the saved record holds no limits. Without limits the card shows counts only.
 
 `quantcheck card --check CARD.md RESULT` checks such a text against the saved result. It exits 0 if
-the card is equal, 1 for a difference and 2 if an input cannot be used. [The card guide](card.md) has an
+the card is equal, 1 for a difference and 2 if an input cannot be used. [The card reference](card-reference.md) has an
 example and says what a card does not show. [The action guide](action.md) is about GitHub workflows.
 
 ## Good to know

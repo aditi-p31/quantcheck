@@ -1,4 +1,5 @@
 """What a first-time user runs into: files that do not load, results without a name, and advice that does not help."""
+import io
 import json
 import os
 from pathlib import Path
@@ -49,7 +50,7 @@ class ReasonTests(unittest.TestCase):
         self.assertEqual(set(reasons.RULES), set(doctor.load(ROOT, "text_checks").FAILURE_CODES))
 
     def test_the_guide_has_the_codes_and_what_they_mean(self):
-        guide = (ROOT / "docs/quick.md").read_text(encoding="utf-8")
+        guide = (ROOT / "docs/quick-reference.md").read_text(encoding="utf-8")
         rows = re.findall(r"(?m)^\| `(\w+)` \| ", guide.split("## If there is no result")[1].split("\n## ")[0])
         self.assertLessEqual({"check_inputs_or_output", "server_failure", "missing_chat_template"}, set(rows))
         self.assertLessEqual(set(rows), set(reasons.CODES))
@@ -575,9 +576,10 @@ class DoctorTests(QuickCase):
         self.assertTrue(all(name in usage for name in names))
 
     def test_the_demo_names_quick(self):
-        with mock.patch.object(sys, "stderr", new=__import__("io").StringIO()) as err:
-            self.assertEqual(cli.main(["demo"]), 0)
-        self.assertIn("quantcheck quick --list", err.getvalue().splitlines()[-1])
+        for args, stream in ((["demo"], "stdout"), (["demo", "text"], "stderr")):
+            with mock.patch.object(sys, "stdout", new=io.StringIO()) as out, mock.patch.object(sys, "stderr", new=io.StringIO()) as err:
+                self.assertEqual(cli.main(args), 0)
+            self.assertIn("quantcheck quick --list", {"stdout": out, "stderr": err}[stream].getvalue().splitlines()[-1])
 
 
 class GuideTests(unittest.TestCase):
@@ -589,23 +591,22 @@ class GuideTests(unittest.TestCase):
         for text in ("10.5281/zenodo.24211655", "2609.05881", "10.48550/arXiv.2609.05881"):
             for place in (page, source, readme):
                 self.assertIn(text, place)
-        self.assertIn("(pypi.md#cite)", self.read("docs/sweep.md"))
+        self.assertIn("(pypi.md#cite)", self.read("docs/sweep-reference.md"))
 
     def test_the_licence_of_the_packs(self):
         listed = self.read("LICENSE-DATA")
         self.assertNotIn("task_packs", listed)
-        for name in ("docs/packs.md", "docs/pypi.md"):
+        for name in ("docs/packs-reference.md", "docs/pypi.md"):
             self.assertIn("not in the list of `LICENSE-DATA`", self.read(name))
 
     def test_the_ci_guide(self):
         page = self.read("docs/ci.md")
-        self.assertIn("```yaml\n# Not run on GitLab.", page)
-        self.assertIn("```groovy\n// Not run on Jenkins.", page)
+        self.assertIn("**Neither example was run on its system.** We took the keys from the documentation of [GitLab]", page)
         options = {o for m in (sweep, quick) for a in m.build_parser()._actions for o in a.option_strings}
         self.assertLessEqual(set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", page)), options)
         removed = re.search(r"rm -rf (.+)", page).group(1).split()
         self.assertLessEqual(set(re.findall(r"--(?:out-dir|junit|json) (\S+)", page)), set(removed))
-        for name in ("docs/action.md", "docs/cli.md"):
+        for name in ("docs/action.md", "docs/cli-reference.md"):
             self.assertIn("(ci.md)", self.read(name))
 
     def test_every_link_between_the_guides_has_a_target(self):
@@ -613,7 +614,7 @@ class GuideTests(unittest.TestCase):
             heads = re.findall(r"(?m)^#+ (.+)$", re.sub(r"(?s)```.*?```", "", self.read(name)))
             return {re.sub(r"[^\w\- ]", "", head.lower()).replace(" ", "-") for head in heads}
         for path in sorted((ROOT / "docs").glob("*.md")):
-            for name, anchor in re.findall(r"\]\(([a-z]+\.md)?#([\w-]+)\)", path.read_text(encoding="utf-8")):
+            for name, anchor in re.findall(r"\]\(([a-z-]+\.md)?#([\w-]+)\)", path.read_text(encoding="utf-8")):
                 self.assertIn(anchor, anchors("docs/" + (name or path.name)), path.name)
 
     def test_no_dashes_and_no_carriage_returns(self):

@@ -11,10 +11,11 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import sys
 import time
 
-from llm_quantcheck import __version__, card, cli, doctor, endpoint, hub, outcome, packs, reasons, signs
+from llm_quantcheck import __version__, card, cli, doctor, endpoint, hub, outcome, packs, reasons, short, signs
 from llm_quantcheck.cli import note
 from llm_quantcheck.outcome import Stop, shown
 
@@ -716,7 +717,7 @@ class Sweep:
                     raise Stop("the server does not list this model. It reports: %s" % (
                         outcome.names(listed, True) or "no model"), change=reasons.TARGET)
                 outcome.server_record(self.root, self.installed, self.suite, target, answers, record, options,
-                                      "the target")
+                                      "the target", short=None if self.args.details else "quantcheck sweep")
             else:
                 problem = None if target["path"].startswith("hf:") else reasons.file_problem(self.root, target["path"])
                 if problem:
@@ -767,12 +768,14 @@ class Sweep:
             place = "%d of %d, %s" % (number, len(self.targets), label)
             usable = self.usable(target)
             if usable and not self.args.force:
-                note("quantcheck sweep: %s: skipped, its record exists and passes the replay" % place)
+                note("quantcheck sweep: %s: skipped, its record exists and passes the replay" % place if self.args.details else
+                     "quantcheck sweep: %d of %d, %s has its answers from an earlier start" % (number, len(self.targets), label))
                 entry.update(seconds=self.old[label]["seconds"], record_sha256=self.old[label]["record_sha256"])
                 entry.update(self.made_by(label))
                 skipped.append(label)
             else:
-                note("quantcheck sweep: %s: start" % place)
+                note("quantcheck sweep: %s: start" % place if self.args.details else
+                     "quantcheck sweep: %d of %d, %s" % (number, len(self.targets), short.asking(label, self.suite)))
                 begun, started = time.monotonic(), endpoint.now()
                 reason = self.ask(target)
                 entry["seconds"] = round(time.monotonic() - begun, 1)
@@ -830,12 +833,23 @@ class Sweep:
         self.result_files.extend({card.sha256(data) for data in results.values()} - set(self.result_files))
         self.save_index(index)
         outcome.write_results(results, self.result_files)
-        print(texts["table.md"], end="")
+        slow = [row["label"] for row, failures, _ in made if failures and outcome.no_text(
+            failures, () if row["source"] != "imported" else outcome.without_reason(seen.answers(row["label"])))]
+        if self.args.details:
+            self.print_details(texts["table.md"], rows, slow)
+            print(self.closing(rows, code))
+        else:
+            note("")
+            print("\n".join([*short.sweep_lines(self.suite, rows, [failures for _, failures, _ in made], self.options),
+                             *short.sweep_notes(self.suite, rows, slow, self.args), *self.last_lines(rows)]))
+        return code
+
+    def print_details(self, table, rows, slow):
+        """Everything that was measured: table.md, and what the signs can mean."""
+        print(table, end="")
         print("\nFolder: %s" % self.folder.path)
         if self.suite.pack and not self.suite.about["default_min_passed"]:  # the same rule as in quick
             print("\n".join(self.suite.about["evidence"]))
-        slow = [row["label"] for row, failures, _ in made if failures and outcome.no_text(
-            failures, () if row["source"] != "imported" else outcome.without_reason(seen.answers(row["label"])))]
         if slow:
             print("Note: some answers of %s %s" % (", ".join(slow), outcome.no_text_hint(self.args.max_tokens)))
         thinks = [row["label"] for row in rows if row["answers_with_thinking"]]
@@ -847,15 +861,13 @@ class Sweep:
         if dropped and self.args.min_system_passed is None:
             print("Note: every task with a system message failed for %s. To make this fail the sweep, give the same command with "
                   "--min-system-passed 1, %s." % (", ".join(dropped), outcome.OURS))
-        print(self.closing(rows, code))
-        return code
 
-    def closing(self, rows, code):
+    def incomplete(self, rows):
+        """Which targets have no full result and how to go on, or an empty text."""
         bad = [row["label"] for row in rows if row["state"] != "answered"]
-        flagged = [row["label"] for row in rows if row["gates_failed"]]
-        words = "Exit %d: " % code
+        words = ""
         if bad:
-            words += "the sweep is incomplete. No full result for: %s. " % ", ".join(bad)
+            words = "the sweep is incomplete. No full result for: %s. " % ", ".join(bad)
             base = next((row for row in rows if row["label"] == self.options["baseline"]), None)
             alone = [row["label"] for row in rows if row["state"] == "not_compared"]
             # If the baseline has a record, the text screen refused the comparison with it.
@@ -882,6 +894,29 @@ class Sweep:
             told = len(stuck) + len(wrong) + len(cause) + len(waits) + len(unlike)
             if told < len(bad):
                 words += "Run the same command again to go on%s. " % (" with the others" if told else "")
+        return words
+
+    def last_lines(self, rows):
+        """The end of the short screen: where the answers are, and the result of the whole sweep."""
+        flagged, words = sum(bool(row["gates_failed"]) for row in rows), self.incomplete(rows)
+        words = words[:1].upper() + words[1:]
+        if flagged:
+            words += "%d of %s flagged. Read the failed answers before you reject one." % (flagged, short.models(len(rows)))
+        elif self.args.min_passed is None and self.args.baseline is None and self.args.min_system_passed is None:
+            default = self.suite.pack and self.suite.about["default_min_passed"]
+            words += "No limit was given. " + ("Add --min-passed %d to the same command to flag broken builds." % default if default
+                                               else "Add --min-passed N or --baseline LABEL to the same command to get a result.")
+        elif not words:
+            words = "No model is flagged." + (" " + short.NOT_SHOWN["smoke"] if self.suite.pack == "smoke" else "")
+        # The table shows already which row is the baseline.
+        more = [text for text in self.not_compared(rows) if not text.startswith("The baseline ")]
+        place = "All answers: %s" % shlex.quote((self.folder.path / "records").as_posix()) if any(
+            row["tasks"] for row in rows) else "Folder: %s" % self.folder.path
+        return [place, *short.wrapped(" ".join([words.strip(), *more]))]
+
+    def closing(self, rows, code):
+        flagged = [row["label"] for row in rows if row["gates_failed"]]
+        words = "Exit %d: %s" % (code, self.incomplete(rows))
         if flagged:
             words += "Flagged with the limits of this sweep: %s." % ", ".join(flagged)
             ours = [row["label"] for row in rows if outcome.SYSTEM_GATE in row["gates_failed"]]
@@ -889,7 +924,7 @@ class Sweep:
                 words += " Below --min-system-passed, %s: %s." % (outcome.OURS, ", ".join(ours))
         elif self.args.min_passed is None and self.args.baseline is None and self.args.min_system_passed is None:
             words += "No limits were given, so there are counts and no result."
-        elif not bad:
+        elif all(row["state"] == "answered" for row in rows):
             words += "every target %sis within the limits of this sweep." % (
                 "" if self.options["baseline"] in (None, outcome.STORED) else "that was compared ")
         return " ".join([words.strip(), *self.not_compared(rows)])
@@ -1027,7 +1062,7 @@ def kinds_of(folder):
 
 
 def check_folder(root, path):
-    """The first difference between a sweep folder and its saved records, or None, and what was compared."""
+    """The first difference between a sweep folder and its saved records, or None, and what was compared, in many words and in few."""
     folder = Folder(path)
     index = folder.read_index()
     maker = "" if index["tool_version"] == __version__ else (
@@ -1112,16 +1147,20 @@ def compare_folder(root, folder, index):
             return "index.json, SHA-256 of %s: the index has %s, the file has %s" % (
                 name, ascii(index["files"][name]), present[name]), None
     answers, baseline = sum(row["tasks"] is not None for row in rows), index["options"]["baseline"]
+    unknown = (" The pack name, its version and the column failed_tasks_written_to_find could not be compared, because this "
+               "quantcheck does not have this version of the pack.") if unknown else ""
+    cards = sum(facts is not None for _, _, facts in made)
     pairs = "none, there is no baseline" if baseline is None else "%d of %d" % (
         sum(row["newly_failed"] is not None for row in rows), sum(row["label"] != baseline for row in rows))
+    few = ["OK, the table and %s fit the saved answers." % ("1 card" if cards == 1 else "%d cards" % cards) + unknown,
+           "Add --details to see what was compared and what cannot be."]
     return None, ("equal: the table in 3 forms and %d cards were made again from %d records, and %d files have the SHA-256 "
                   "in index.json. Records saved: %d. Targets with an answer: %d of %d. Comparisons made: %s. The limits, the times, "
                   "the seconds, the timeout and the targets without a result are only in index.json and the table. Earlier starts "
                   "are only in index.json."
-                  % (sum(facts is not None for _, _, facts in made), answers, len(present),
+                  % (cards, answers, len(present),
                      sum(entry["record_sha256"] is not None for entry in index["targets"]), answers, len(rows), pairs)
-                  + (" The pack name, its version and the column failed_tasks_written_to_find could not be compared, because "
-                     "this quantcheck does not have this version of the pack." if unknown else ""))
+                  + unknown, "\n".join(few))
 
 
 # ---------------------------------------------------------------- command line
@@ -1148,6 +1187,9 @@ def build_parser():
     parser.add_argument("--baseline", metavar="LABEL|RECORD",
                         help="a target, which then runs first, or the record.private.json of an earlier run. A target is "
                              "flagged if it fails a task that passed there")
+    parser.add_argument("--details", action="store_true",
+                        help="print the whole table.md with all rule names, signs and SHA-256 values. With --check: print "
+                             "what was compared")
     parser.add_argument("--force", action="store_true",
                         help="ask all targets again. An older record is replaced when the new one is complete")
     parser.add_argument("--check", metavar="FOLDER",
@@ -1175,7 +1217,7 @@ def main(argv, root, installed):
             except card.Refused as exc:
                 raise Stop("--check: a file of this folder cannot be used: %s. Check a complete copy of the folder that nobody changed."
                            % str(exc).replace("BLOCK_FILE", "a file in cards")) from None
-            print("difference in " + found if found else equal)
+            print("difference in " + found if found else equal[0 if args.details else 1])
             return int(found is not None)
         sweep = Sweep(args, root, installed)
         lock = sweep.lock()

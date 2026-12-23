@@ -1,14 +1,14 @@
 """What saved answers show: counts of simple signs, and thinking blocks at the start of an answer.
 
 This is our own reading of the answers. The grader and the record of the text screen know nothing of it, and it changes
-no result and no exit code. docs/packs.md defines each sign.
+no result and no exit code. docs/packs-reference.md defines each sign.
 """
 import operator
 
 # Every smoke task excludes these strings too.
 MARKERS = ("<|", "|>", "<\uff5c", "<s>", "</s>", "<eos>", "<bos>", "<pad>", "<unk>", "<end_of", "<start_of", "<0x",
            "[INST]", "[/INST]", "[PAD", "[UNK", "\u2581", "\u0120", "\u010a", "\ufffd")
-# (name, start, end) of a thinking block. docs/quick.md names the page where each form was read.
+# (name, start, end) of a thinking block. docs/quick-reference.md names the page where each form was read.
 THINKING = (
     ("<think>", "<think>", "</think>"),
     ("[THINK]", "[THINK]", "[/THINK]"),

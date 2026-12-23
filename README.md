@@ -38,13 +38,31 @@ You can also [explore the results in your browser](https://huggingface.co/spaces
 
 ## Check your own model
 
+This works with a running Ollama or llama.cpp server and needs no questions of your own:
+
+```sh
+quantcheck quick --list
+quantcheck quick --model NAME
+```
+
+It asks 22 easy questions and [shows what went wrong](https://github.com/aditi-p31/quantcheck/blob/main/docs/quick.md). For this example we damaged the file of a real model:
+
+```
+my-model: 0 of 22 easy tasks passed. FLAGGED, at least 17 must pass.
+
+  Question                                    Answer              Problem
+  What color is a ripe banana? Answer ...     888888888888888...  wrong answer
+```
+
+For other checks:
+
 | You have | Use |
 |---|---|
-| A model on a running server (Ollama, llama.cpp and others with an OpenAI-style address) | [`quantcheck endpoint`](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli.md#ask-a-running-server) with your own questions |
-| A GGUF file and its full-precision original | [`quantcheck compare`](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli.md#compare-a-quantized-file-with-its-original) |
+| Several builds of a model | [`quantcheck sweep`](https://github.com/aditi-p31/quantcheck/blob/main/docs/sweep.md), all in one table |
+| Your own questions for a running server | [`quantcheck endpoint`](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli.md#ask-a-running-server) |
+| A GGUF file and its full-precision original, on your disk or on Hugging Face | [`quantcheck compare`](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli.md#compare-a-quantized-file-with-its-original) |
 | A code model in Ollama | [`quantcheck screen`](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli-reference.md#code-screen), the 15-task test from the study |
 | Saved answers from any model | [`quantcheck text`](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli.md#check-answers-that-you-saved) |
-| A GGUF file on Hugging Face | `quantcheck compare` with `hf:OWNER/REPO/FILE.gguf` as the file name |
 
 `quantcheck doctor` shows what your machine still needs.
 
@@ -52,7 +70,7 @@ You can also [explore the results in your browser](https://huggingface.co/spaces
 
 - **Does this model work at all?** Broken builds repeat themselves, stop early or answer nonsense. QuantCheck fails every answer that is cut off, empty or against the rules you set.
 - **Did the new build break something the old one could do?** Two builds can have the same score and still fail different questions. [Compare them question by question](https://github.com/aditi-p31/quantcheck/blob/main/examples/text/README.md).
-- **Can my release pipeline catch this?** Yes, if you set a limit. With `--min-passed`, `--fail-on-regression` or, for the code test, `--fail-on-flag`, a bad result ends with an error code. There is a [CI example](https://github.com/aditi-p31/quantcheck/blob/main/examples/text/ci/README.md) that you can run without a model.
+- **Can my release pipeline catch this?** Yes. Set a limit, and a bad result ends with an error code. There is a [CI example](https://github.com/aditi-p31/quantcheck/blob/main/examples/text/ci/README.md) that you can run without a model.
 
 ## Found a broken model?
 
@@ -85,4 +103,4 @@ QuantCheck comes from the paper [*Broken on Arrival*](https://arxiv.org/abs/2609
 }
 ```
 
-The code is MIT licensed. The audit data is CC BY 4.0.
+The tool and the data are archived at [10.5281/zenodo.24211655](https://doi.org/10.5281/zenodo.24211655). The code is MIT licensed. The audit data is CC BY 4.0.

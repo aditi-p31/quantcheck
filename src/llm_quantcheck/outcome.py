@@ -19,7 +19,7 @@ import xml.etree.ElementTree as ET
 from llm_quantcheck import __version__, card, cli, doctor, endpoint, packs, reasons, signs
 
 SCHEMA = "quantcheck.summary.v1"
-MAX_TOKENS = 96  # docs/cli.md, HTTP 500 for a repeated token: with 99 or less such an answer can still be scored
+MAX_TOKENS = 96  # docs/cli-reference.md, HTTP 500 for a repeated token: with 99 or less such an answer can still be scored
 SHOWN = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._:/+()@,=-]{0,199}")  # cannot break a table or start a formula
 NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 SCREEN = "harness/text_screen.py"
@@ -33,6 +33,10 @@ NAMES_SHOWN = 20  # model names in one message
 VERSION_WAIT = 10  # seconds for llama-server --version
 AGAIN = "Run the same command again"  # how a line of quantcheck endpoint begins its advice
 SCREEN_HELP = "Run quantcheck text --help for the options."  # a hint for another command than ours
+ENDPOINT = "quantcheck endpoint: "  # how its lines on stderr begin
+# Its lines that a run without any problem has too. The short screen leaves them out, and --details prints them.
+ROUTINE = re.compile(ENDPOINT + "(asking .+ for [0-9]+ answers, |reported by the server, not verified: |reported only after the "
+                                "answers: |the server reported no number of completion tokens |answers saved: )")
 
 
 class Stop(Exception):
@@ -121,11 +125,13 @@ class Suite:
 class Tee(io.TextIOBase):
     """Passes stderr on, in the words of our command, and keeps the lines.
 
-    "again" replaces the advice to run the same command again, if that alone would start a new run.
+    "again" replaces the advice to run the same command again, if that alone would start a new run. "short" is the name of our
+    command for the short screen: the ROUTINE lines are left out there, and the others begin with this name.
     """
 
-    def __init__(self, stream, place, again=None):
+    def __init__(self, stream, place, again=None, short=None):
         self.stream, self.place, self.again, self.kept = stream, place, again or AGAIN, []
+        self.short, self.left_out = short, False
 
     def write(self, text):
         if text == SCREEN_HELP or (text == "\n" and self.kept[-1:] == [""]):
@@ -133,6 +139,11 @@ class Tee(io.TextIOBase):
             return len(text)
         text = in_our_words(text, self.place).replace(AGAIN, self.again)
         self.kept.append(text)
+        if self.short:
+            ends, self.left_out = self.left_out and text == "\n", bool(ROUTINE.match(text))
+            if ends or self.left_out:
+                return len(text)
+            text = text.replace(ENDPOINT, self.short + ": ")
         if self.stream is not None:
             self.stream.write(text)
         return len(text)
@@ -146,9 +157,9 @@ class Tee(io.TextIOBase):
         return re.sub(r"^quantcheck[a-z ]*: ", "", lines[-1]) if lines else ""
 
 
-def run(work, place="--base-url", again=None):
+def run(work, place="--base-url", again=None, short=None):
     """Run one of our commands. Returns (exit code, its result on stdout, the last reason on stderr)."""
-    out, err = io.StringIO(), Tee(sys.stderr, place, again)
+    out, err = io.StringIO(), Tee(sys.stderr, place, again, short)
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
         try:
             code = work()
@@ -161,10 +172,10 @@ def run(work, place="--base-url", again=None):
     return code, found, err.reason()
 
 
-def server_record(root, installed, suite, target, answers, record, options, place, again=None, about=None):
+def server_record(root, installed, suite, target, answers, record, options, place, again=None, about=None, short=None):
     """Ask one server through quantcheck endpoint. No limits are given here, so only a failed run is not 0.
 
-    "about" is an environment for the .run.json file.
+    "about" is an environment for the .run.json file. "short" is for Tee.
     """
     args = ["--tasks=" + suite.path, "--url=" + target["url"], "--model=" + target["model"],
             "--save-answers=" + str(answers), "--save=" + str(record), "--max-tokens=%d" % options["max_tokens"],
@@ -173,7 +184,7 @@ def server_record(root, installed, suite, target, answers, record, options, plac
     args += ["--key-header=" + options["key_header"]] if target.get("key_env") and options["key_header"] else []
     args += [flag for flag in ("--no-seed", "--allow-http", "--strip-thinking") if options[flag[2:].replace("-", "_")]]
     told = {"environment": about} if about else {}
-    done = run(lambda: endpoint.main(args, root, installed, told), place, again)
+    done = run(lambda: endpoint.main(args, root, installed, told), place, again, short)
     try:
         finish(record, *done, told.get("change", False))
     except Stop as exc:

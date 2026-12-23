@@ -190,7 +190,7 @@ class RealAnswerTests(PackCase):
                 self.assertEqual(found, dict(dict.fromkeys(signs.NAMES, 0), system_tasks=3, **shown))
 
     def test_a_fenced_right_answer_fails_only_say_yes(self):
-        """docs/packs.md says so."""
+        """docs/packs-reference.md says so."""
         passed = self.grade("smoke", lambda t: ("```\n%s\n```" % PERFECT["smoke"][t["id"]], "stop"))
         self.assertEqual({t["id"] for t in self.tasks("smoke")} - passed, {"say-yes"})
 

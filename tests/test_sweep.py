@@ -734,7 +734,7 @@ class CalibrateTests(SweepCase):
 
 class GuideTests(QuickCase):
     def test_the_example_output_is_what_the_stand_in_gives(self):
-        guide = (HERE.parent / "docs/sweep.md").read_text(encoding="utf-8")
+        guide = (HERE.parent / "docs/sweep-reference.md").read_text(encoding="utf-8")
         server = self.serve(DEMO)
         manifest, last, equal, edited = [b.split("```", 1)[0] for b in guide.split("```text\n")[1:]]
         table = guide.split("```markdown\n", 1)[1].split("```", 1)[0]
@@ -753,7 +753,7 @@ class GuideTests(QuickCase):
         self.assertEqual(self.call("--check", "study", command="sweep")[:2], (1, edited))
 
     def test_the_guide_names_every_column_and_only_real_options(self):
-        guide = (HERE.parent / "docs/sweep.md").read_text(encoding="utf-8")
+        guide = (HERE.parent / "docs/sweep-reference.md").read_text(encoding="utf-8")
         for column in sweep.COLUMNS + sweep.SYSTEM_COLUMNS:
             self.assertIn("`%s`" % column, guide)
         options = {o for a in sweep.build_parser()._actions for o in a.option_strings}

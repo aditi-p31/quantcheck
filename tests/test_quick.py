@@ -23,6 +23,8 @@ KEY = "planted-key-value-0123456789"
 
 
 class QuickCase(unittest.TestCase):
+    details = True  # quick and sweep are called with --details, the long result. tests/test_short.py reads the short one
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix="quantcheck test ")
         self.addCleanup(folder.cleanup)
@@ -49,6 +51,8 @@ class QuickCase(unittest.TestCase):
 
     def call(self, *args, command="quick"):
         out, err = io.StringIO(), io.StringIO()
+        if self.details and command in ("quick", "sweep") and "--help" not in args:
+            args = (*args, "--details")
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
                 code = cli.main([command, *map(str, args)])
@@ -704,7 +708,7 @@ class ResultFileTests(QuickCase):
 class GuideTests(QuickCase):
     def test_the_example_output_is_what_the_stand_in_gives(self):
         server = self.serve(DEMO)
-        guide = (ROOT / "docs/quick.md").read_text(encoding="utf-8")
+        guide = (ROOT / "docs/quick-reference.md").read_text(encoding="utf-8")
         blocks = [block.split("```", 1)[0] for block in guide.split("```text\n")[1:]]
         code, out, _ = self.call("--base-url", server.url, "--model", "demo:q2_k", "--out-dir", "second")
         time = re.compile(r"(?<=started )[0-9TZ:-]+")
@@ -714,7 +718,7 @@ class GuideTests(QuickCase):
         self.assertTrue(time.sub("", out).startswith(time.sub("", blocks[1])))
 
     def test_the_options_in_the_guide_are_real(self):
-        guide = (ROOT / "docs/quick.md").read_text(encoding="utf-8")
+        guide = (ROOT / "docs/quick-reference.md").read_text(encoding="utf-8")
         options = {o for a in quick.build_parser()._actions for o in a.option_strings}
         used = set(re.findall(r"(?<![\w-])--[a-z][a-z-]*", guide))
         # --check, --tasks and --fail-on-regression are also options of quantcheck card, which the output names.
@@ -725,7 +729,7 @@ class GuideTests(QuickCase):
 
 class PortTests(unittest.TestCase):
     def test_the_guide_names_every_port(self):
-        guide = (ROOT / "docs/quick.md").read_text(encoding="utf-8")
+        guide = (ROOT / "docs/quick-reference.md").read_text(encoding="utf-8")
         for port, _ in quick.PORTS:
             self.assertIn("| %d |" % port, guide)
 

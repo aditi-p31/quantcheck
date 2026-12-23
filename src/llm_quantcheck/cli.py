@@ -38,9 +38,10 @@ class Command:
 
 DEMO_USAGE = """usage: quantcheck demo [text | code | ci]
 
-Offline demos on bundled data. No model or download is needed.
+Offline demos on bundled data. No model or download is needed. Without a name you
+see the saved answers of a real model, before and after its file was damaged.
 
-  text   two builds with the same total, one new failure (default)
+  text   two builds with the same total, one new failure
   code   check the archived code screen record. Expect review_required, 0 of 15
   ci     self-test of the job that compares two service exports
 """
@@ -112,7 +113,7 @@ GROUPS = (
 )
 SUMMARIES = {
     "card": "print a short public text about one saved result, or check such a text",
-    "demo": "run an offline demo: text (default), code or ci",
+    "demo": "see what a broken model looks like. More demos: text, code, ci",
     "doctor": "show what is installed and which sub-commands are ready",
     "endpoint": "ask an OpenAI-compatible server your own tasks and check the answers",
     "fetch": "download GGUF files, verify them and print where they are",
@@ -549,7 +550,10 @@ def main(argv=None):
         if "-h" in args or "--help" in args:
             print(DEMO_USAGE, end="")
             return 0
-        kind = args.pop(0) if args else "text"
+        if not args:
+            from llm_quantcheck import demo
+            return demo.main(root)
+        kind = args.pop(0)
         if kind not in DEMOS:
             return fail("unknown demo %r. Use text, code or ci." % kind)
         if args:

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "llm-quantcheck"
 dynamic = ["version"]
-description = "Check a quantized LLM file before release: screens, comparisons and recorded evidence"
+description = "Find out in one command if a quantized LLM works at all, before you ship it"
 readme = "docs/pypi.md"
 requires-python = ">=3.9"
 # MIT for the code. The bundled smoke suite is audit data under CC BY 4.0 (see LICENSE-DATA).
@@ -45,14 +45,19 @@ path = "src/llm_quantcheck/__init__.py"
 only-include = [
     "src/llm_quantcheck",
     "docs/action.md",
+    "docs/action-reference.md",
     "docs/card.md",
+    "docs/card-reference.md",
     "docs/ci.md",
     "docs/cli.md",
     "docs/cli-reference.md",
     "docs/packs.md",
+    "docs/packs-reference.md",
     "docs/pypi.md",
     "docs/quick.md",
+    "docs/quick-reference.md",
     "docs/sweep.md",
+    "docs/sweep-reference.md",
     "CITATION.cff",
     "smoke_suite_v1.json",
     "harness/audit.py",

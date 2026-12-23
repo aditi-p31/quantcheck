@@ -12,11 +12,13 @@ quantcheck demo
 
 | You want to | Run |
 |---|---|
-| See what your machine still needs | `quantcheck doctor` |
+| See if a model works at all | [`quantcheck quick`](quick.md) |
+| Check several builds in one table | [`quantcheck sweep`](sweep.md) |
+| Ask a model your own questions | `quantcheck endpoint` |
 | Check answers that you saved | `quantcheck text` |
-| Test a model on a running server | `quantcheck endpoint` |
 | Compare a quantized GGUF file with its original | `quantcheck compare` |
 | Test a code model in Ollama | `quantcheck screen` |
+| See what your machine still needs | `quantcheck doctor` |
 
 `compare` and `screen` need other programs, and `quantcheck doctor` names them. `quantcheck COMMAND --help` shows the options.
 
@@ -25,7 +27,7 @@ quantcheck demo
 This works with most servers that speak the OpenAI chat format. We tried it with Ollama and llama.cpp. Write your questions and the answers you expect, one per line. Then give the address and the name of your model. For Ollama the address is `http://127.0.0.1:11434/v1`.
 
 ```sh
-printf '%s\n' '{"id":"route","prompt":"Return the queue name BILLING only.","checks":{"exact":"BILLING"}}' > tasks.jsonl
+printf '%s\n' '{"id":"capital","prompt":"What is the capital of France? Answer with the city name only.","checks":{"exact":"Paris"}}' > tasks.jsonl
 quantcheck endpoint --tasks tasks.jsonl --url http://127.0.0.1:8080/v1 --model my-model \
     --save-answers answers.jsonl --min-passed 1
 ```
@@ -70,4 +72,4 @@ quantcheck compare \
 
 If llama.cpp is not on your `PATH`, add `--llama-bin FOLDER`. For files on your disk, give their paths instead of `hf:...`. Exit code 1 means that the quantized file is much worse at predicting your text.
 
-**More:** [all commands in detail](cli-reference.md)
+**More:** [publish a result](card.md) · [GitHub](action.md), [GitLab and Jenkins](ci.md) · [all commands in detail](cli-reference.md)

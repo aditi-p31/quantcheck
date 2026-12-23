@@ -36,7 +36,7 @@ def all_but(*ids):
     return lambda task, answer: ("I cannot say.", "stop") if task["id"] in ids else (answer, "stop")
 
 
-# The made-up builds of the examples in docs/quick.md and docs/sweep.md.
+# The made-up builds of the examples in docs/quick-reference.md and docs/sweep-reference.md.
 DEMO = {"demo:f16": good, "demo:q8_0": good, "demo:q6_k": good, "demo:q5_k_m": good, "demo:q4_k_m": all_but("birds-left"),
         "demo:q4_0": all_but("birds-left"), "demo:q3_k_m": all_but("birds-left", "copy-code", "copy-count"),
         "demo:q2_k": broken}

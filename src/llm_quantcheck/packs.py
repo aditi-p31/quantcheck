@@ -10,6 +10,8 @@ from llm_quantcheck.cli import PACKAGE, fail
 FOLDER = PACKAGE / "task_packs"
 PREFIX = "builtin:"
 GUIDE = "https://github.com/aditi-p31/quantcheck/blob/main/docs/packs.md"
+PURPOSE = {"smoke": "easy questions: does the model work at all?",
+           "format": "strict questions: does it keep to a form, such as JSON?"}
 RECORDS = "A record belongs to one SHA-256 of a pack. Records of two versions of a pack cannot be compared."
 
 
@@ -75,27 +77,45 @@ def listing():
     return lines + [RECORDS, "Guide: " + GUIDE]
 
 
+def short_listing():
+    known = about()["packs"]
+    lines = ["%-8s %d %s" % (name, len(pack["tasks"]), PURPOSE[name]) for name, pack in known.items()]
+    return lines + ["", "Read the questions: quantcheck packs show smoke", "Limits and real runs: quantcheck packs --details"]
+
+
+def questions(name):
+    """Every question of a pack in ASCII, for every terminal, and the file that also has the rules."""
+    from llm_quantcheck import short  # it imports this module
+    lines = []
+    for number, row in enumerate(path(name).read_text(encoding="utf-8").splitlines(), 1):
+        task = json.loads(row)
+        lines += ["%2d. System: %s" % (number, short.plain(task["system"])), "    " + short.plain(task["prompt"])] \
+            if task.get("system") else ["%2d. %s" % (number, short.plain(task["prompt"]))]
+    return lines + ["", "The same questions with the rules for the answers: %s" % path(name)]
+
+
 def main(argv):
     parser = argparse.ArgumentParser(
         prog="quantcheck packs", allow_abbrev=False,
-        description="List the task files that come with quantcheck, or print the path of one. Use a pack in place of a "
-                    "task file as builtin:NAME.")
-    parser.add_argument("--json", action="store_true", help="print the list as JSON")
+        description="List the questions that come with quantcheck. Use a pack in place of a task file as builtin:NAME.")
+    parser.add_argument("--details", action="store_true",
+                        help="print the version, the SHA-256, the limits and the real runs of each pack")
+    parser.add_argument("--json", action="store_true", help="print the same as JSON")
     commands = parser.add_subparsers(dest="action", metavar="show NAME")
-    show = commands.add_parser("show", help="print the path of the bundled file")
+    show = commands.add_parser("show", help="print the questions of a pack and the path of its file")
     show.add_argument("name", metavar="NAME")
     args = parser.parse_args(argv)
     try:
         if args.action == "show":
             name = args.name
-            print(path(name[len(PREFIX):] if name.startswith(PREFIX) else name))
+            print("\n".join(questions(name[len(PREFIX):] if name.startswith(PREFIX) else name)))
         elif args.json:
             known = about()
             for name, pack in known["packs"].items():
                 pack.update(sha256=sha256(name), count=len(pack["tasks"]))
             print(json.dumps(known, indent=2))
         else:
-            print("\n".join(listing()))
+            print("\n".join(listing() if args.details else short_listing()))
     except PackError as exc:
         return fail(str(exc))
     sys.stdout.flush()

@@ -1,54 +1,71 @@
 # QuantCheck
 
-Check a quantized LLM file before you release it. QuantCheck compares saved answers with your
-own tasks, compares a GGUF build with a full-precision reference, runs a small code screen and
-verifies saved records offline.
+**Some quantized models do not work at all, and nothing warns you. QuantCheck finds out before you ship one.**
 
-## Install
+Ollama's official library has a 2-bit build of `qwen2.5-coder:3b` that downloads and runs without an error. It solved 0 of 164
+coding tasks. The 4-bit build of the same model solved 132.
 
-Python 3.9 or newer, no other packages.
+## Try it
 
 ```sh
 pip install llm-quantcheck
-quantcheck demo      # offline example, no model needed
-quantcheck doctor    # what is ready on this machine
+quantcheck demo
 ```
 
-With pipx: `pipx install llm-quantcheck`.
-With uv: `uvx llm-quantcheck demo`.
+The demo needs no model and no network. You need Python 3.9 or newer and no other packages. `uvx llm-quantcheck demo` and
+`pipx install llm-quantcheck` work too.
 
-The package name is `llm-quantcheck`. The PyPI package named `quantcheck` is a different project.
+## Check your own model
 
-## Sub-commands
+Start Ollama or a llama.cpp server, then:
 
-| Command | What it does | Needs |
-|---|---|---|
-| `quantcheck demo` | run an offline demo: `text` (default), `code` or `ci` | nothing |
-| `quantcheck verify` | check a saved code screen record folder | nothing |
-| `quantcheck digests` | compare saved model digests with seven historical records | nothing |
-| `quantcheck text --answers` | check saved answers against your own tasks | nothing |
-| `quantcheck text --model` | run your own tasks on one local GGUF | llama.cpp |
-| `quantcheck endpoint` | ask a running server your own tasks and check the answers | an OpenAI-compatible server |
-| `quantcheck convert-chat` | turn saved chat requests and replies into an answers file | nothing |
-| `quantcheck check-exports` | CI job: compare a candidate export with a reference | QC_ settings, see `--help` |
-| `quantcheck review` | CI job: turn one check into a pass or hold decision with a receipt | QC_ settings, see `--help` |
-| `quantcheck compare` | compare GGUF builds with a full-precision reference | llama.cpp |
-| `quantcheck hub ls`, `quantcheck fetch` | list or download GGUF files on the Hugging Face Hub | a network connection |
-| `quantcheck screen` | run the 15-task code screen on one Ollama tag | Ollama and EvalPlus, on macOS or Linux |
-| `quantcheck doctor` | show what is installed and which sub-commands are ready | nothing |
+```sh
+quantcheck quick --list
+quantcheck quick --model NAME
+```
 
-`compare` and `text --model` also take a file on the Hugging Face Hub, as `hf:OWNER/REPO/FILE.gguf`.
-`endpoint` checks the answers of a server and records what it reports about itself. It cannot verify the model file behind it.
+It asks 22 easy questions. For this example we damaged the file of a real model:
 
-The code screen runs programs written by a model. Use a test machine or container without
-private files or credentials.
+```
+my-model: 0 of 22 easy tasks passed. FLAGGED, at least 17 must pass.
 
-## More
+  Question                                    Answer              Problem
+  What color is a ripe banana? Answer ...     888888888888888...  wrong answer
+```
 
-- [Command guide](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli.md)
-- [All commands in detail](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli-reference.md)
-- [Check your own answers](https://github.com/aditi-p31/quantcheck/blob/main/examples/text/README.md)
-- [CI example](https://github.com/aditi-p31/quantcheck/blob/main/examples/ci/README.md)
-- [The study and its data](https://github.com/aditi-p31/quantcheck/blob/main/docs/reference.md)
-- [Paper](https://arxiv.org/abs/2609.05881)
-- [Browser demo](https://huggingface.co/spaces/aditiPatodiya/quantcheck)
+| You want to | Use |
+|---|---|
+| Check several builds in one table | [`quantcheck sweep`](https://github.com/aditi-p31/quantcheck/blob/main/docs/sweep.md) |
+| Ask a running server your own questions | [`quantcheck endpoint`](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli.md#ask-a-running-server) |
+| Check answers that you saved | [`quantcheck text`](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli.md#check-answers-that-you-saved) |
+| Compare a GGUF file with its full-precision original | [`quantcheck compare`](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli.md#compare-a-quantized-file-with-its-original) |
+| Test a code model in Ollama | [`quantcheck screen`](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli-reference.md#code-screen) |
+| Stop a release when a new build is worse | the [GitHub Action](https://github.com/aditi-p31/quantcheck/blob/main/docs/action.md), or [GitLab and Jenkins](https://github.com/aditi-p31/quantcheck/blob/main/docs/ci.md) |
+| Show a result that others can check | [`quantcheck card`](https://github.com/aditi-p31/quantcheck/blob/main/docs/card.md) |
+
+`quantcheck --help` lists every command. `quantcheck doctor` shows what your machine still needs.
+
+## Good to know
+
+- **A pass is not a promise.** The checks are short. Test the model on your own task too.
+- **`quantcheck screen` runs code that the model wrote.** Use a virtual machine or a container without private files.
+- **Your prompts and answers stay on your computer,** unless the model you ask runs somewhere else.
+- **A server can name any model.** `quick`, `sweep` and `endpoint` record what it reports and cannot verify the file behind it.
+- **The name is `llm-quantcheck`.** The PyPI package named `quantcheck` is a different project.
+
+## Cite
+
+- The paper: Aditi Patodiya, "Broken on Arrival: Non-Functional Quantized LLM Artifacts in Public Model Registries and How to
+  Catch Them", 2026, [arXiv:2609.05881](https://arxiv.org/abs/2609.05881), DOI 10.48550/arXiv.2609.05881.
+- The archive of the tool and the data: DOI [10.5281/zenodo.24211655](https://doi.org/10.5281/zenodo.24211655). Name the version
+  that `quantcheck --version` prints. The archive can hold another version.
+
+`quantcheck quick`, `quantcheck sweep` and their questions are newer than the paper and are not evaluated in it.
+
+## Licence
+
+The code is under the MIT License. The questions of `quick` and `sweep` are not in the list of `LICENSE-DATA`, so they fall under
+the licence of the code. The files that `LICENSE-DATA` lists are under CC BY 4.0. One of them, `smoke_suite_v1.json` of the
+code screen, is in this package.
+
+**More:** [source and guides](https://github.com/aditi-p31/quantcheck) · [all commands in detail](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli-reference.md) · [the study and its data](https://github.com/aditi-p31/quantcheck/blob/main/docs/reference.md) · [try it in your browser](https://huggingface.co/spaces/aditiPatodiya/quantcheck)

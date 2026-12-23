@@ -341,7 +341,7 @@ class ContentTests(CardCase):
                 self.assertNotIn(b"\r", first.stdout)
 
     def test_guide_shows_the_real_output(self):
-        guide = (ROOT / "docs/card.md").read_text(encoding="utf-8")
+        guide = (ROOT / "docs/card-reference.md").read_text(encoding="utf-8")
         blocks = [part.split("```", 1)[0] for part in guide.split("```markdown\n")[1:]]
         self.assertEqual(blocks, [self.make(CODE), self.make(*self.text_args())])
 
@@ -676,7 +676,7 @@ class HelpTests(CardCase):
         proc = quantcheck("card", "--help")
         self.assertEqual((proc.returncode, proc.stderr), (0, b""))
         self.assertIn(b"usage: quantcheck card", proc.stdout)
-        guide = (ROOT / "docs/card.md").read_text(encoding="utf-8")
+        guide = (ROOT / "docs/card-reference.md").read_text(encoding="utf-8")
         self.assertIn("Do not install the PyPI package named `quantcheck`", guide)
         self.assertIn("How to get this command: " + card.GUIDE, self.make(CODE))
         for option in set(re.findall(r"--[a-z-]+", proc.stdout.decode())) - {"--help", "--save", "--out-dir"}:
