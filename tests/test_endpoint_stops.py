@@ -21,6 +21,10 @@ REPLACED = "the .partial file was replaced or removed, and these answers are not
 IN_THE_FILE = "It had all 3 answers, and they are in the file of --save-answers."
 
 
+# Windows does not remove or replace a file that is open, so this cannot happen there.
+open_files_can_go = unittest.skipIf(os.name == "nt", "Windows keeps an open file")
+
+
 class StopCase(InputCase):
     def cut(self, number):
         """The number-th chat reply cannot be read, so the run stops there and can be continued."""
@@ -242,6 +246,7 @@ class PartialFileTests(StopCase):
                 self.assertIn("the .partial file is damaged or not from this command", self.refused())
                 self.assertEqual((self.fake.count, self.partial.read_bytes()), (asked, before))
 
+    @open_files_can_go
     def test_a_file_that_was_removed_or_replaced_during_the_run(self):
         def replace():
             data = self.partial.read_bytes()
@@ -258,6 +263,7 @@ class PartialFileTests(StopCase):
                 if self.partial.exists():
                     self.partial.unlink()
 
+    @open_files_can_go
     def test_ctrl_c_after_the_file_was_removed(self):
         def stop(*_):
             self.partial.unlink()
@@ -276,6 +282,7 @@ class PartialFileTests(StopCase):
             return plain(*args) if len(calls) == 1 else stop()
         return reply
 
+    @open_files_can_go
     def test_a_change_of_the_model_is_noted_in_a_copy_with_the_name(self):
         def switch(request, prompt):
             data = self.partial.read_bytes()
@@ -288,6 +295,7 @@ class PartialFileTests(StopCase):
         self.assertIn("changed from 'served-q4' to 'served-q2'", err.splitlines()[-1])
         self.assertIn(CHANGED, self.refused())
 
+    @open_files_can_go
     def test_a_change_of_the_model_is_not_noted_in_another_file(self):
         def switch(request, prompt):
             self.partial.unlink()
