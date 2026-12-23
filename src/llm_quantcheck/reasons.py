@@ -154,6 +154,10 @@ CODES = {
 MARK = "Code of the text screen: "
 
 
+def meaning(code):
+    return CODES[code][0] if code in CODES else "a reason that this command does not know"
+
+
 def explain(code):
     """The meaning, the next step and the code itself."""
     meaning, step, _ = CODES.get(code, ("the text screen gave a reason that this command does not know",

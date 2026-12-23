@@ -9,9 +9,11 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
+import weakref
 import xml.etree.ElementTree as ET
 
 from llm_quantcheck import __version__, card, cli, doctor, endpoint, packs, reasons, signs
@@ -21,6 +23,7 @@ MAX_TOKENS = 96  # docs/cli.md, HTTP 500 for a repeated token: with 99 or less s
 SHOWN = re.compile(r"[A-Za-z0-9][A-Za-z0-9 ._:/+()@,=-]{0,199}")  # cannot break a table or start a formula
 NOT_XML = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
 SCREEN = "harness/text_screen.py"
+TASKS_COPY, BASELINE_COPY = "tasks.jsonl", "baseline.private.json"  # in the private folder of a run
 STORED = "(record)"  # the baseline is a stored record and not a target. No label can look like this
 WRITTEN = "this task was written to find, whatever its answer was: "
 # --min-system-passed is a limit of quick and sweep. The text screen and the card know nothing of it.
@@ -70,21 +73,31 @@ def in_our_words(text, place):
 
 
 class Suite:
-    """One task file: a pack or the user's own."""
+    """One task file: a pack or the user's own. It is read once. "path" is a private copy, so that every target and every
+    score uses the same bytes, also if the file is changed during the run.
+    """
 
     def __init__(self, root, path):
         problems = cli.text_problems(["--tasks", str(path)])
         if problems:
-            raise Stop(" ".join(problems))
-        self.path = str(path)
-        self.data = card.read(self.path, "--tasks")
+            raise Stop(" ".join(problems) + " Give a task file, or leave --tasks out for the pack smoke.")
+        self.data = card.read(str(path), "--tasks")
         self.sha256 = card.sha256(self.data)
+        self.folder = tempfile.mkdtemp(prefix="quantcheck-")
+        weakref.finalize(self, shutil.rmtree, self.folder, True)
+        self.path = self.keep(TASKS_COPY, self.data)
         try:
             self.tasks = doctor.load(root, "text_checks").load_tasks(self.path)
         except ValueError as exc:
             raise Stop("--tasks: %s.%s %s" % (exc, reasons.allowed_fields(root, str(exc)), cli.TEXT_GUIDES[1])) from None
         self.pack = packs.find(self.sha256)
         self.about = packs.about()["packs"][self.pack] if self.pack else None
+
+    def keep(self, name, data):
+        """Put these bytes into the private folder of this run. Returns the path."""
+        path = os.path.join(self.folder, name)
+        write(path, data)
+        return path
 
     def name(self, number):
         """How a task is named in a file that others may read. An own task ID can be private, a number is not."""
@@ -214,21 +227,56 @@ def judge(root, suite, record, minimum=None, baseline=None):
 
 
 def usable_baseline(root, suite, record, files):
-    """Stop before the run if a stored record cannot be a baseline. "files" is True for GGUF files, False for servers."""
+    """Stop before the run if a stored record cannot be a baseline. "files" is True for GGUF files, False for servers.
+
+    Returns a private copy of the record. The run uses only this copy.
+    """
     if not os.path.isfile(record):
-        raise Stop("--baseline: file not found.")
+        raise Stop("--baseline: %s Give %s." % ("this is a folder, not a file." if os.path.isdir(record) else "file not found.",
+                                                A_RECORD))
+    record = suite.keep(BASELINE_COPY, card.read(record, "--baseline"))
+    if cli.not_a_record(record):
+        raise Stop("--baseline: the text screen does not accept this file, because it is not a record. Give %s." % A_RECORD)
     try:
         report, _ = judge(root, suite, record)
     except Stop as exc:
         if exc.said != "different_suite_or_grader":
-            raise Stop("--baseline: %s" % explained(exc)) from None
+            raise Stop("--baseline: %s. This is what the code means: %s. Give %s." % (
+                exc, reasons.meaning(exc.said), A_RECORD) if exc.said else "--baseline: %s" % exc) from None
         raise Stop("--baseline: this record is about another task file, another version of the pack or another grader (%s). "
                    "Ask the old build again with this version of quantcheck and these tasks, and use the new record."
                    % exc.said) from None
     if (report["source"] == "imported") is files:
-        raise Stop("--baseline: a record of a server and a record of a GGUF file cannot be compared.")
+        raise Stop("--baseline: a record of a server and a record of a GGUF file cannot be compared. Give a record of %s."
+                   % ("a GGUF file" if files else "a server"))
     if not report["passed"]:
-        raise Stop("--baseline: no task passed in this record, so there is nothing to compare with.")
+        raise Stop("--baseline: no task passed in this record, so there is nothing to compare with. Give the record of a build "
+                   "that passes some of these tasks.")
+    return record
+
+
+A_RECORD = "the record.private.json of an earlier quantcheck quick, or a file that quantcheck text wrote with --save"
+COPIED = ("all answers are byte for byte those behind the baseline, with the same reply ids, so no server computed them again. "
+          "A cache or a proxy can do that")
+ONE_ID = ("all answers are byte for byte those behind the baseline. There is only one reply id, so nothing shows whether they were "
+          "computed again")
+
+
+def replayed(answers, record, baseline):
+    """COPIED if a comparison with this baseline would test nothing, ONE_ID if nothing shows whether it would, else None. The rule
+    is that of quantcheck endpoint --baseline.
+    """
+    new, old = (card.parse(card.decode(card.read(str(path), "record"), "record"))["source"] for path in (record, baseline))
+    if new["type"] != "imported" or new["answers_sha256"] != old.get("answers_sha256"):
+        return None
+    return COPIED if len({row["response_id"] for row in saved_rows(answers)}) > 1 else ONE_ID
+
+
+def cannot_write(exc):
+    """The line for a file error at the end of quick or sweep. The folders of the file stay out of it."""
+    name = os.path.basename(str(exc.filename or ""))
+    return "cannot read or write a file (%s%s). Check that --out-dir, --junit and --json name places where new files can be made." % (
+        exc.strerror or type(exc).__name__, ": " + ascii(name)[1:-1] if name else "")
 
 
 def explained(exc):
@@ -366,17 +414,35 @@ def all_system_failed(row):
 
 # ---------------------------------------------------------------- result files for CI
 
-def new_files(paths, root, installed, ours=()):
-    """Refuse result files that cannot be written, before anything is asked. "ours" are digests of files to replace."""
+def real(path):
+    """One form for a path: links and relative parts are resolved, and capital letters do not count, as on many disks."""
+    return os.path.realpath(path).casefold()
+
+
+def is_name_in(path, folder, names):
+    """True if the path is the folder itself, or one of these names in it."""
+    parent, name = os.path.split(os.path.realpath(path))
+    return real(path) == real(folder) or name.casefold() in names and (
+        real(parent) == real(folder) or os.path.isdir(folder) and os.path.isdir(parent) and os.path.samefile(parent, folder))
+
+
+def new_files(paths, root, installed, ours=(), folder=None, names=()):
+    """Refuse result files that cannot be written, before anything is asked. "ours" are digests of files to replace.
+
+    "names" are the names that our command uses itself in "folder", which is --out-dir.
+    """
     given = {option: path for option, path in paths.items() if path is not None}
-    if len({os.path.realpath(p) for p in given.values()}) != len(given):
-        raise Stop("two outputs have the same name.")
+    if len({real(p) for p in given.values()}) != len(given):
+        raise Stop("two outputs have the same name. Give --junit and --json two names that differ in more than capital letters.")
     for option, path in given.items():
+        if folder is not None and is_name_in(path, folder, names):
+            raise Stop("%s: this command needs this name in --out-dir for a file of its own. Give another file name." % option)
         if installed and cli.inside(path, root.parent):
             raise Stop("refusing to write inside the installed package. Give an output path outside it.")
         problems = [] if is_ours(path, ours) else cli.text_problems(["--save", path])
         if problems:
-            raise Stop(problems[0].replace("--save", option))
+            raise Stop(problems[0].replace("--save", option) + ("" if "Give" in problems[0] else
+                                                                " Give a file name in a folder where a new file can be made."))
 
 
 def is_ours(path, digests):
@@ -466,11 +532,28 @@ def results(args, command, suite, minimum, baseline, targets, code, times=(None,
     return found
 
 
+def replace(path, data):
+    """Write one of our own files. A reader sees the old file or the new one, never a part. The name in between is a free one."""
+    file, pending = tempfile.mkstemp(".new", Path(path).name + ".", str(Path(path).parent))
+    try:
+        with open(file, "wb") as stream:
+            stream.write(data)
+        os.replace(pending, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(pending)
+        raise
+
+
 def write_results(files, ours=()):
     for path, data in files.items():
         if is_ours(path, ours):
             os.unlink(path)
-        write(path, data)
+        try:
+            write(path, data)
+        except FileExistsError:
+            raise Stop("a file with the name of --junit or --json was made during the run. It was not changed. Give another "
+                       "name.") from None
 
 
 # ---------------------------------------------------------------- options that both commands have
@@ -524,6 +607,15 @@ def options_of(args):
         "max_tokens", "timeout", "no_seed", "allow_http", "llama_bin", "key_header", "max_tokens_field", "strip_thinking")}
 
 
+def server_options(args):
+    """The given options that change only what a server gets. A GGUF file is always asked in one way."""
+    given = vars(args).get("given", {})
+    return [option for option, there in (
+        ("--no-seed", args.no_seed), ("--strip-thinking", args.strip_thinking), ("--allow-http", args.allow_http),
+        ("--key-header", args.key_header is not None), ("--max-tokens-field", "max_tokens_field" in given),
+        ("--timeout", "timeout" in given)) if there]
+
+
 def check_minimum(value, suite):
     if value is not None and not 1 <= value <= len(suite.tasks):
         raise Stop("--min-passed must be from 1 to %d, the number of tasks." % len(suite.tasks))
@@ -531,7 +623,8 @@ def check_minimum(value, suite):
 
 def check_allowed(value, baseline, suite):
     if value is not None and baseline is None:
-        raise Stop("--max-newly-failed needs --baseline, because nothing can newly fail without one.")
+        raise Stop("--max-newly-failed needs --baseline, because nothing can newly fail without one. Add --baseline, or leave "
+                   "it out.")
     if value is not None and value >= len(suite.tasks):
         raise Stop("--max-newly-failed must be from 0 to %d, because a larger number can never flag a run of %d tasks."
                    % (len(suite.tasks) - 1, len(suite.tasks)))
@@ -541,7 +634,7 @@ def check_system_minimum(value, suite):
     if value is None:
         return
     if not suite.system_tasks:
-        raise Stop("--min-system-passed cannot be used here: no task of this task file has a system message.")
+        raise Stop("--min-system-passed cannot be used here: no task of this task file has a system message. Leave it out.")
     if value > suite.system_tasks:
         raise Stop("--min-system-passed must be from 1 to %d, the number of tasks with a system message." % suite.system_tasks)
 

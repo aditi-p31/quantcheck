@@ -38,6 +38,9 @@ TARGET_KEYS = {"label", "target", "target_sha256", "state", "reason", "seconds",
 RUN_KEYS = {"tool_version", "started_utc", "finished_utc", "made", "skipped"}
 # An index without "environment" is from before 2026-12-22. Its table has no lines for failed tasks and its cards no first line.
 ENVIRONMENT = "environment"  # of the last start in the index, and of each start under runs
+# Names in "files" that no sweep wrote. In the table of an index without this list, the row of the baseline does not say that it
+# was not compared.
+OTHERS = "other_files"
 MADE_KEYS = {"started_utc", "tool_version"}  # only for a GGUF target. A server target has both in its .run.json file
 TABLES = ("table.csv", "table.jsonl", "table.md")
 DIGESTS = ("answers_sha256", "model_sha256", "server_sha256", "template_sha256")
@@ -91,7 +94,12 @@ def parse_target(text):
 def read_targets(args):
     lines = [("--target %d" % number, text) for number, text in enumerate(args.target or [], 1)]
     if args.manifest:
-        text = card.decode(card.read(args.manifest, "MANIFEST"), "MANIFEST")
+        if not os.path.isfile(args.manifest):
+            raise Stop("MANIFEST: file not found. Give a text file with one target on each line, or use --target.")
+        try:
+            text = card.decode(card.read(args.manifest, "MANIFEST"), "MANIFEST")
+        except card.Refused as exc:
+            raise Stop("%s. Give a text file with one target on each line, or use --target." % exc) from None
         lines = [("line %d of the manifest" % number, line) for number, line in enumerate(text.splitlines(), 1)] + lines
     targets, seen = [], {}
     for place, line in lines:
@@ -114,8 +122,14 @@ def read_targets(args):
 # ---------------------------------------------------------------- the folder
 
 class Folder:
+    """The folder of a sweep. "known" has the SHA-256 of each file that a sweep wrote here, by its name. A file with another
+    digest, a link or a folder at one of these names belongs to somebody else. It is never replaced, deleted or followed.
+    """
+
     def __init__(self, path):
         self.path = Path(path)
+        self.baseline = self.path / BASELINE
+        self.known = {}
 
     def record(self, label):
         return self.path / "records" / (label + ".private.json")
@@ -135,18 +149,54 @@ class Folder:
         return sorted(p.relative_to(self.path).as_posix() for p in self.path.rglob("*")
                       if p.is_file() and p.relative_to(self.path).as_posix() not in (INDEX, LOCK))
 
+    def is_ours(self, name):
+        return outcome.is_ours(self.path / name, [self.known.get(name)])
+
+    def make_room(self, name):
+        """What somebody else put at one of our names gets another name, and nothing of it is lost."""
+        path, number = self.path / name, 1
+        for folder in Path(name).parents:
+            if folder.name and (self.path / folder).is_symlink():
+                raise Stop("%s in --out-dir is a link now. Nothing was written there. Move it out of the folder, or give a new "
+                           "--out-dir." % folder.as_posix())
+        if self.is_ours(name) or not os.path.lexists(path):
+            return
+        while os.path.lexists("%s.kept-%d" % (path, number)):
+            number += 1
+        os.rename(path, "%s.kept-%d" % (path, number))
+        note("quantcheck sweep: %s in --out-dir is not a file that index.json names. It is kept as %s.kept-%d" % (name, name, number))
+
     def replace(self, name, data):
-        """Write one of our own files. A reader sees the old file or the new one, never a part."""
-        pending = self.path / (name + ".new")
-        with contextlib.suppress(FileNotFoundError):
-            pending.unlink()
-        outcome.write(pending, data)
-        os.replace(pending, self.path / name)
+        """Write one of our own files."""
+        self.make_room(name)
+        outcome.replace(self.path / name, data)
+        self.known[name] = card.sha256(data)
+
+    def move(self, made, name):
+        """Give a new file of an answered target its place."""
+        self.make_room(name)
+        self.known[name] = card.sha256(made.read_bytes())
+        os.replace(made, self.path / name)
+
+    def remove(self, name):
+        self.make_room(name)
+        if self.is_ours(name):
+            (self.path / name).unlink()
+        self.known.pop(name, None)
 
     def read_index(self):
-        data = card.parse(card.decode(card.read(str(self.path / INDEX), INDEX), INDEX))
+        path = self.path / INDEX
+        if path.is_symlink():
+            raise Stop("index.json is a link. Give the folder of a sweep, or a new one.")
+        raw = card.read(str(path), INDEX)
+        data = card.parse(card.decode(raw, INDEX))
         if data.get("schema") != SCHEMA:
-            raise Stop("index.json was not written by this version of quantcheck sweep")
+            raise Stop("index.json was not written by this version of quantcheck sweep. Give the folder of a sweep, or a new one.")
+        records = {"records/%s.private.json" % e["label"]: e["record_sha256"] for e in data["targets"]}
+        self.known = {TASKS: data["tasks"]["sha256"], BASELINE: data["options"]["baseline_record_sha256"], **records,
+                      **data["files"], INDEX: card.sha256(raw)}
+        for name in data.get(OTHERS, ()):
+            self.known.pop(name, None)
         return data
 
 
@@ -232,8 +282,11 @@ def card_text(folder, entry, facts, old):
     return ("" if old else first_line(folder, entry) + "\n\n") + card.markdown(facts)
 
 
-def make_row(root, folder, suite, entry, options, baseline_ready, old=False):
-    """One row of the table from the saved record. Returns (row, failures, facts for the card)."""
+def make_row(root, folder, suite, entry, options, baseline_ready, old=False, copies=True):
+    """One row of the table from the saved record. Returns (row, failures, facts for the card).
+
+    "copies" is False for the folder of an earlier version, which did not look for answers that were not computed again.
+    """
     label, minimum, baseline = entry["label"], options["minimum_passed"], options["baseline"]
     row, system = dict.fromkeys(columns(options)), options.get(SYSTEM_LIMIT)
     target = parse_target(entry["target"])
@@ -247,7 +300,7 @@ def make_row(root, folder, suite, entry, options, baseline_ready, old=False):
         return row, [], None
     record = folder.record(label)
     against = None if not baseline or label == baseline else (
-        folder.path / BASELINE if baseline == outcome.STORED else folder.record(baseline))
+        folder.baseline if baseline == outcome.STORED else folder.record(baseline))
     if against and not baseline_ready:
         row.update(state="not_compared", reason="the baseline %s has no result" % baseline)
         against = None
@@ -259,6 +312,11 @@ def make_row(root, folder, suite, entry, options, baseline_ready, old=False):
         # The counts can still be read without the baseline, but a result would hide the missing comparison.
         report, failures = outcome.judge(root, suite, record, minimum)
         row.update(state="not_compared", reason=str(exc) if old else outcome.explained(exc))
+        against = None
+    copied = against and copies and target["kind"] == "server" and outcome.replayed(folder.answers(label), record, against)
+    if copied == outcome.COPIED:
+        report, failures = outcome.judge(root, suite, record, minimum)
+        row.update(state="not_compared", reason=copied + ". Ask again with a new --out-dir and without the cache or the proxy")
         against = None
     outcome.allow(report, options.get(ALLOWED, 0))
     data = card.read(str(record), "record")
@@ -292,7 +350,7 @@ def make_rows(root, folder, suite, index):
     options, baseline = index["options"], index["options"]["baseline"]
     ready = baseline == outcome.STORED or any(
         e["label"] == baseline and e["state"] != "no_answer" for e in index["targets"])
-    return [make_row(root, folder, suite, entry, options, ready, ENVIRONMENT not in index)
+    return [make_row(root, folder, suite, entry, options, ready, ENVIRONMENT not in index, OTHERS in index)
             for entry in index["targets"]]
 
 
@@ -344,10 +402,14 @@ def as_markdown(rows, index, suite, failed):
     def text(value):
         return cell(value).replace("|", "\\|") or "-"
 
+    def result(row):
+        alone = OTHERS in index and row["label"] == baseline and row["result"]
+        return text(row["result"] or row["state"]) + (" (not compared)" if alone else "")
+
     first = [[row["label"] + (" (baseline)" if row["label"] == baseline else ""), text(row["requested_model"]),
               text(row["model"]),
               "%d of %d" % (row["passed"], row["tasks"]) if row["tasks"] else "-", text(row["newly_failed"]),
-              text(row["result"] or row["state"]), text(row["failure_codes"]), text(row["seconds"])] for row in rows]
+              result(row), text(row["failure_codes"]), text(row["seconds"])] for row in rows]
     strip = index["options"]["strip_thinking"]
     lines = ["### QuantCheck sweep: %d targets, %d tasks" % (len(rows), len(suite.tasks)), "",
              "Tasks: %s, SHA-256 `%s`" % (suite.shown(), suite.sha256),
@@ -413,104 +475,175 @@ class Sweep:
         self.targets = read_targets(args)
         self.change = {}  # labels of targets that the same command alone cannot help, and how they go on, see reasons.py
         labels = [t["label"] for t in self.targets]
-        self.stored = None  # the bytes of a stored record as the baseline
-        if args.strip_thinking and any(t["kind"] == "file" for t in self.targets):
-            raise Stop("--strip-thinking works only for a server, and a target is a GGUF file.")
+        self.stored = self.copy = None  # the bytes of a stored record as the baseline, and a private file with them
+        kinds, given = {t["kind"] for t in self.targets}, outcome.server_options(args)
+        for option in given:
+            if "file" in kinds and option in ("--strip-thinking", "--no-seed"):
+                raise Stop("%s works only for a server, and a target is a GGUF file. Leave it out, or put the GGUF files into a "
+                           "sweep of their own." % option)
+            if "server" not in kinds and option != "--key-header":
+                raise Stop("%s works only for a server, and no target is one. Leave it out." % option)
         if args.baseline is not None and args.baseline not in labels:
             if not os.path.isfile(args.baseline):
-                raise Stop("--baseline is not the label of a target and not a record file. The labels are: %s."
+                raise Stop("--baseline is not the label of a target and not a record file. The labels are: %s. Give one of them, or "
+                           "the record.private.json of an earlier run."
                            % ", ".join(labels))
-            kinds = {t["kind"] == "file" for t in self.targets}
-            outcome.usable_baseline(root, self.suite, args.baseline, *kinds if len(kinds) == 1 else [None])
-            self.stored = card.read(args.baseline, "--baseline")
+            self.copy = outcome.usable_baseline(root, self.suite, args.baseline, "file" in kinds if len(kinds) == 1 else None)
+            self.stored = card.read(self.copy, "--baseline")
         elif args.baseline is not None:
+            if len(self.targets) == 1:
+                raise Stop("--baseline is the only target, so nothing would be compared with it. Add another target, or give the "
+                           "record.private.json of an earlier run as --baseline.")
             self.targets.sort(key=lambda t: t["label"] != args.baseline)  # the baseline first, the others in their order
-        if any(t["kind"] == "file" for t in self.targets):
+        if "file" in kinds:
             problem = outcome.needs_llama(root, args.llama_bin)
             if problem:
                 raise Stop(problem)
         for target in self.targets:  # sends nothing. A wrong address or a missing key stops here and not after an hour
             if target["kind"] == "server":
-                server, _, _ = endpoint.connect(root, target["url"], target["key_env"], args.timeout, args.allow_http,
-                                                  args.key_header if target["key_env"] else None)
+                try:
+                    server, _, _ = endpoint.connect(root, target["url"], target["key_env"], args.timeout, args.allow_http,
+                                                      args.key_header if target["key_env"] else None)
+                except endpoint.EndpointError as exc:
+                    raise Stop("target %s: %s" % (target["label"], outcome.in_our_words(str(exc), "the target"))) from None
                 if server.leaks([target["shown"], target["label"], args.out_dir, args.junit, args.json, args.key_header]):
                     raise Stop("the key is part of a target. Give only the name of its variable, as key-env=NAME.")
             elif not target["path"].startswith("hf:") and not os.path.isfile(target["path"]):
                 raise Stop("%s: %s" % (target["label"], reasons.file_problem(root, target["path"])
-                                       if os.path.lexists(target["path"]) else "the GGUF file is not found."))
+                                       if os.path.lexists(target["path"]) else
+                                       "the GGUF file is not found. Give the path of a file that is there."))
         if args.key_header is not None and not any(t.get("key_env") for t in self.targets):
-            raise Stop("--key-header needs a target with key-env=NAME.")
+            raise Stop("--key-header needs a target with key-env=NAME. Write that at the end of a target, or leave the option out.")
         if args.out_dir is None:
             raise Stop("--out-dir is missing. Give a new folder, or the folder of a sweep to continue it.")
         if installed and cli.inside(args.out_dir, root.parent):
             raise Stop("refusing to write inside the installed package. Give an --out-dir outside it.")
         self.folder = Folder(args.out_dir)
-        self.result_files = []  # SHA-256 of the --junit and --json files of all starts, so that a new start can replace them
-        if (self.folder.path / INDEX).is_file():
-            self.result_files = list(self.folder.read_index()["result_files"])
-        if any(path and cli.inside(path, self.folder.path) for path in (args.junit, args.json)):
-            raise Stop("--junit and --json must not be in the folder of --out-dir.")
-        outcome.new_files({"--junit": args.junit, "--json": args.json}, root, installed, self.result_files)
+        if any(path and (cli.inside(path, self.folder.path) or outcome.is_name_in(path, args.out_dir, ()))
+               for path in (args.junit, args.json)):
+            raise Stop("--junit and --json must not be in the folder of --out-dir. Give them names in another folder.")
         self.options = {"minimum_passed": args.min_passed, "baseline": outcome.STORED if self.stored else args.baseline,
                         "baseline_record_sha256": card.sha256(self.stored) if self.stored else None,
                         "max_tokens": args.max_tokens, "max_tokens_field": args.max_tokens_field, "seed": not args.no_seed,
                         "strip_thinking": args.strip_thinking, "timeout": args.timeout}
         self.options.update({} if args.min_system_passed is None else {SYSTEM_LIMIT: args.min_system_passed})
         self.options.update({ALLOWED: args.max_newly_failed} if args.max_newly_failed else {})
+        self.result_files = []  # SHA-256 of the --junit and --json files of all starts, so that a new start can replace them
+        if os.path.lexists(self.folder.path / INDEX):
+            self.look()
+        for label in labels if self.stored else ():
+            if self.folder.record(label).is_file() and os.path.samefile(args.baseline, self.folder.record(label)):
+                raise Stop("--baseline is the file in which this --out-dir keeps the record of the target %s. So %s would be skipped, "
+                           "or with --force replace its own baseline. Give a new --out-dir. To compare other targets with %s, give "
+                           "this label as --baseline." % (label, label, label))
+        outcome.new_files({"--junit": args.junit, "--json": args.json}, root, installed, self.result_files)
 
     def lock(self):
         """Make the folder if it is not there, and keep a second sweep out of it."""
+        self.look()
         path = self.folder.path
-        if os.path.lexists(path) and not path.is_dir():
-            raise Stop("--out-dir is not a folder.")
+        if not path.parent.is_dir():
+            raise Stop("--out-dir: the parent folder does not exist. Make it first, or give a folder in one that exists.")
         path.mkdir(mode=0o700, exist_ok=True)
-        own = {LOCK, TASKS, BASELINE, UNFINISHED, "records", "answers", "cards"}
-        if set(os.listdir(path)) - own and not (path / INDEX).is_file():
-            raise Stop("--out-dir is not empty and holds no sweep. Give a new folder.")
         lock = open(path / LOCK, "a+b")
         if not endpoint.lock(lock.fileno()):
             lock.close()
             raise Stop("another sweep is working in this folder. Wait for its end, or give a new folder.")
         return lock
 
-    def open(self):
-        """Continue in the folder if it holds a sweep. The settings that change an answer must be the same."""
+    def look(self):
+        """Read what is in the folder and stop if a sweep did not begin it. Changes nothing.
+
+        The index is the first file that a sweep writes, so a folder with other files and without an index is not from a sweep.
+        """
         path = self.folder.path
-        self.old, self.runs = {}, []
-        if (path / INDEX).is_file():
-            index = self.folder.read_index()
-            same = {"task file": (index["tasks"]["sha256"], self.suite.sha256)}
-            for name, words in (("max_tokens", "--max-tokens"), ("seed", "seed setting"),
-                                ("strip_thinking", "--strip-thinking setting"), ("max_tokens_field", "--max-tokens-field")):
-                same[words] = index["options"][name], self.options[name]
-            for name, (old, new) in same.items():
-                if old != new:
-                    raise Stop("--out-dir holds a sweep with another %s. Give a new folder." % name)
-            self.old, self.runs = {e["label"]: e for e in index["targets"]}, index["runs"]
-            for target in self.targets:
-                known = self.old.get(target["label"])
-                if known and known["target_sha256"] != target["sha256"] and not self.args.force:
-                    raise Stop("--out-dir holds another target with the label %s. Give another label or a new folder, or "
-                               "use --force to replace it." % target["label"])
-        for name in ("", "records", "answers", "cards"):
-            (path / name).mkdir(mode=0o700, exist_ok=True)
-        if not (path / TASKS).is_file() or card.sha256((path / TASKS).read_bytes()) != self.suite.sha256:
+        self.old, self.runs, self.result_files, self.before = {}, [], [], None
+        if not os.path.lexists(path):
+            return
+        if not path.is_dir():
+            raise Stop("--out-dir is not a folder. Give a new name.")
+        names = os.listdir(path)
+        if INDEX not in names:
+            if any(name != LOCK or os.lstat(path / name).st_size or not (path / name).is_file() for name in names):
+                raise Stop("--out-dir is not empty and holds no sweep. Give a new folder.")
+            return
+        try:
+            self.read_old(path)
+        except (card.Refused, KeyError, TypeError, ValueError, AttributeError):
+            raise Stop("index.json in --out-dir is damaged or not from this version of quantcheck sweep. Give a new folder.") \
+                from None
+
+    def read_old(self, path):
+        """Continue in the folder if it holds a sweep. The settings that change an answer must be the same."""
+        for name in (LOCK, INDEX, TASKS, BASELINE, "records", "answers", "cards", UNFINISHED, UNFINISHED + "/records",
+                     UNFINISHED + "/answers"):
+            file = name in (LOCK, INDEX, TASKS, BASELINE)
+            if os.path.lexists(path / name) and ((path / name).is_symlink() or not (
+                    (path / name).is_file() if file else (path / name).is_dir())):
+                raise Stop("%s in --out-dir is a link or not a %s, so it is not from a sweep. Move it out of the folder, or give a "
+                           "new --out-dir." % (name, "file" if file else "folder"))
+        index = self.folder.read_index()
+        self.result_files, self.before = list(index["result_files"]), index["options"]["baseline_record_sha256"]
+        same = {"task file": (index["tasks"]["sha256"], self.suite.sha256)}
+        for name, words in (("max_tokens", "--max-tokens"), ("seed", "seed setting"),
+                            ("strip_thinking", "--strip-thinking setting"), ("max_tokens_field", "--max-tokens-field")):
+            same[words] = index["options"][name], self.options[name]
+        for name, (old, new) in same.items():
+            if old != new:
+                raise Stop("--out-dir holds a sweep with another %s. Give a new folder." % name)
+        self.old, self.runs = {e["label"]: e for e in index["targets"]}, list(index["runs"])
+        for target in self.targets:
+            known = self.old.get(target["label"])
+            if known and known["target_sha256"] != target["sha256"] and not self.args.force:
+                raise Stop("--out-dir holds another target with the label %s. Give another label or a new folder, or "
+                           "use --force to replace it." % target["label"])
+        # A start that was stopped at once can have saved the index and not yet the copy of the baseline, or the other way round.
+        for name, digests in ((TASKS, [self.suite.sha256]), (BASELINE, [
+                self.folder.known.get(BASELINE), index["options"]["baseline_record_sha256"], self.options["baseline_record_sha256"]])):
+            if os.path.lexists(path / name):
+                if not outcome.is_ours(path / name, digests):
+                    raise Stop("%s in --out-dir is not the file that the sweep wrote there. It was not changed. Move it out of the "
+                               "folder, or give a new --out-dir." % name)
+                self.folder.known[name] = card.sha256((path / name).read_bytes())
+
+    def open(self):
+        """Look again, now that no other sweep can work here."""
+        self.look()
+
+    def begin(self):
+        """The index comes first, so that a folder with any other file of a sweep always has one."""
+        self.folder.known[TASKS] = self.suite.sha256
+        self.save_index(self.index([self.old[t["label"]] for t in self.targets if t["label"] in self.old], False))
+        for name in ("records", "answers", "cards"):
+            (self.folder.path / name).mkdir(mode=0o700, exist_ok=True)
+        self.keep_inputs()
+
+    def keep_inputs(self):
+        """The task file and the stored baseline. Again at the end, because somebody can have changed them during the run."""
+        if not self.folder.is_ours(TASKS):
             self.folder.replace(TASKS, self.suite.data)
         if self.stored:
             self.folder.replace(BASELINE, self.stored)
-        elif (path / BASELINE).is_file():  # of an earlier start. This one has another baseline or none
-            (path / BASELINE).unlink()
+        else:  # of an earlier start. This one has another baseline or none
+            self.folder.remove(BASELINE)
 
     def index(self, entries, complete):
         self.runs[-1]["finished_utc"] = endpoint.now() if complete else None
         about = {"pack": self.suite.pack, "pack_version": self.suite.version, "sha256": self.suite.sha256,
                  "count": len(self.suite.tasks), "file": TASKS}
         return {"schema": SCHEMA, "notice": NOTICE, "tool": "QuantCheck", "tool_version": __version__, ENVIRONMENT: self.runs[-1][ENVIRONMENT],
-                "tasks": about, "options": self.options, "targets": entries, "runs": self.runs, "complete": complete, "files": {},
+                "tasks": about, "options": self.options, "targets": entries, "runs": self.runs, "complete": complete,
+                "files": {name: digest for name, digest in self.folder.known.items() if digest and name != INDEX}, OTHERS: [],
                 "result_files": self.result_files}
 
     def save_index(self, index):
         self.folder.replace(INDEX, (json.dumps(index, indent=2) + "\n").encode("ascii"))
+
+    def is_baseline(self, label):
+        """True if the saved record of a target and the stored baseline have the same content, whatever the form of the JSON is."""
+        with contextlib.suppress(OSError, ValueError, RecursionError):
+            return json.loads(self.folder.record(label).read_bytes()) == json.loads(self.stored)
+        return False
 
     def usable(self, target):
         """True if the saved record of this target is the one in the index and passes the replay of the text screen."""
@@ -518,21 +651,46 @@ class Sweep:
         known = self.old.get(label)
         if known is None or not self.folder.record(label).is_file() or known["target_sha256"] != target["sha256"]:
             return False
+        found = self.unfit(self.folder, known, replay=True)
+        if found:
+            note("quantcheck sweep: %s: the saved record is not used (%s). It is made again" % (label, found))
+        return not found
+
+    def unfit(self, folder, entry, replay=False):
+        """Why the saved files of a target of the index cannot be used, or None."""
+        record = folder.record(entry["label"])
         try:
-            outcome.judge(self.root, self.suite, self.folder.record(label))
-            if card.sha256(self.folder.record(label).read_bytes()) != known["record_sha256"]:
-                raise Stop("it is not the record that index.json names")
-            found = asked_for(self.root, self.folder, known, self.options, self.suite.sha256)
-            if found:
-                raise Stop(found)
-            if target["kind"] == "server":
-                server_facts(self.folder, label, card.parse(self.folder.record(label).read_text(encoding="utf-8"))["source"])
-        except (Stop, card.Refused, endpoint.EndpointError, hub.HubError, KeyError, TypeError, ValueError,
-                AttributeError) as exc:
-            note("quantcheck sweep: %s: the saved record is not used (%s). It is made again"
-                 % (label, exc if isinstance(exc, (Stop, card.Refused)) else "a file is damaged"))
-            return False
-        return True
+            if replay:
+                outcome.judge(self.root, self.suite, record)
+            if not record.is_file() or card.sha256(record.read_bytes()) != entry["record_sha256"]:
+                return "it is not the record that index.json names"
+            found = asked_for(self.root, folder, entry, self.options, self.suite.sha256)
+            if not found and parse_target(entry["target"])["kind"] == "server":
+                server_facts(folder, entry["label"], card.parse(record.read_text(encoding="utf-8"))["source"])
+            return found
+        except (Stop, card.Refused) as exc:
+            return str(exc)
+        except (endpoint.EndpointError, hub.HubError, KeyError, TypeError, ValueError, AttributeError):
+            return "a file is damaged"
+
+    def copies(self, entries):
+        """One private copy of the saved files, for every row, score and card. A target whose files were changed after its
+        answers were saved has no result.
+        """
+        seen = Folder(os.path.join(self.suite.folder, "saved"))
+        seen.baseline = self.copy and Path(self.copy)
+        for name in ("records", "answers"):
+            (seen.path / name).mkdir(parents=True)
+        for entry in entries:
+            if entry["state"] == "answered":
+                for path, copy in list(zip(self.folder.of(entry["label"]), seen.of(entry["label"])))[:3]:
+                    if path.is_file():
+                        outcome.write(copy, path.read_bytes())
+                found = self.unfit(seen, entry)
+                if found:
+                    entry.update(state="no_answer", record_sha256=None, reason=outcome.plain(
+                        "its saved files were changed while the sweep was working (%s)" % found))
+        return seen
 
     def ask(self, target):
         """Make the record of one target. Returns the reason why there is none, or an empty text.
@@ -543,11 +701,11 @@ class Sweep:
         record, answers = new.record(label), new.answers(label)
         for path in (record, answers):
             path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # quantcheck endpoint continues a .partial file, but not one of a run that was stopped in its last step. That one begins again.
+        done = doctor.load(self.root, "text_screen").canonical(endpoint.FINISHED) + b"\n"
         for path in new.of(label):
-            if path.name.endswith(".partial") and not self.args.force:
-                continue  # quantcheck endpoint continues it
-            if path.is_file():
-                path.unlink()
+            if self.args.force or not path.name.endswith(".partial") or path.is_file() and path.read_bytes().endswith(done):
+                self.folder.make_room(path.relative_to(self.folder.path).as_posix())
         options = outcome.options_of(self.args)
         try:
             if target["kind"] == "server":
@@ -576,7 +734,7 @@ class Sweep:
             return outcome.plain(outcome.in_our_words(said, "the target"))
         for made, place in reversed(list(zip(new.of(label), self.folder.of(label)))):  # the record is the last one
             if made.is_file():
-                os.replace(made, place)
+                self.folder.move(made, place.relative_to(self.folder.path).as_posix())
         return ""
 
     def made_by(self, label):
@@ -591,9 +749,16 @@ class Sweep:
 
     def run(self):
         entries, made, skipped = [], [], []
+        # The baseline can be a copy of a record that is saved here. If the last start had another baseline, nothing shows that such a
+        # target was asked apart from it. Without its entry in the index it is asked now.
+        for label in [t["label"] for t in self.targets if self.stored and self.options["baseline_record_sha256"] != self.before]:
+            if label in self.old and self.is_baseline(label):
+                del self.old[label]
+                note("quantcheck sweep: %s: its saved record is the same as the baseline, so it is asked again" % label)
         about = outcome.environment(self.root, self.args.llama_bin, any(t["kind"] == "file" for t in self.targets))
         self.runs.append({"tool_version": __version__, "started_utc": endpoint.now(), "finished_utc": None, "made": made,
                           "skipped": skipped, ENVIRONMENT: about})
+        self.begin()
         # Targets of an earlier start that are not named now stay in the table only if they are given again.
         for number, target in enumerate(self.targets, 1):
             label = target["label"]
@@ -612,7 +777,7 @@ class Sweep:
                 reason = self.ask(target)
                 entry["seconds"] = round(time.monotonic() - begun, 1)
                 if not reason:
-                    entry["record_sha256"] = card.sha256(self.folder.record(label).read_bytes())
+                    entry["record_sha256"] = self.folder.known["records/%s.private.json" % label]
                     entry.update({"started_utc": started, "tool_version": __version__} if target["kind"] == "file" else {})
                 else:
                     entry.update(state="no_answer", reason=reason)
@@ -631,36 +796,46 @@ class Sweep:
         for name in ("records", "answers", ""):
             with contextlib.suppress(OSError):  # it stays if an unfinished target is in it
                 os.rmdir(self.folder.path / UNFINISHED / name)
-        index = self.index(entries, True)
-        made = make_rows(self.root, self.folder, self.suite, index)
+        self.keep_inputs()
+        seen, index = self.copies(entries), self.index(entries, True)
+        made = make_rows(self.root, seen, self.suite, index)
         rows = [row for row, _, _ in made]
+        self.change.update({row["label"]: True for row in rows if outcome.COPIED in (row["reason"] or "")})
+        base = self.yardstick(rows)
+        for row in rows:
+            if base and row is not base and row["state"] == "answered" and row["source"] == "imported" and (
+                    row["answers_sha256"] == base["answers_sha256"]):
+                note("quantcheck sweep: %s: %s" % (row["label"], outcome.ONE_ID))
         for entry, row in zip(entries, rows):
             entry.update({"system_passed": row["system_passed"]} if SYSTEM_LIMIT in self.options else {})
         for entry, (row, _, facts) in zip(entries, made):
             if facts is not None:
-                self.folder.replace("cards/%s.md" % row["label"], card_text(self.folder, entry, facts, False).encode("ascii"))
-            elif self.folder.card(row["label"]).is_file():  # of an earlier start. This row has no counts
-                self.folder.card(row["label"]).unlink()
-        for name, text in tables(rows, index, self.suite, [failures for _, failures, _ in made]).items():
+                self.folder.replace("cards/%s.md" % row["label"], card_text(seen, entry, facts, False).encode("ascii"))
+            else:  # of an earlier start. This row has no counts
+                self.folder.remove("cards/%s.md" % row["label"])
+        texts = tables(rows, index, self.suite, [failures for _, failures, _ in made])
+        for name, text in texts.items():
             self.folder.replace(name, text.encode("ascii"))
+        # From the files as they are now. After a stop in the middle, "known" can have the digest of an older file.
         index["files"] = {name: card.sha256((self.folder.path / name).read_bytes()) for name in self.folder.files()}
+        index[OTHERS] = [name for name in index["files"] if not self.folder.is_ours(name)]
         code = exit_code(rows)
         targets = []
         for row, failures, _ in made:
             if self.args.include_answers and failures:
-                failures = outcome.with_answers(self.suite, self.folder.record(row["label"]), failures)
+                failures = outcome.with_answers(self.suite, seen.record(row["label"]), failures)
             targets.append(dict(row, failures=failures))
         results = outcome.results(self.args, "sweep", self.suite, self.args.min_passed, self.options["baseline"], targets,
                                   code, (index["runs"][0]["started_utc"], index["runs"][-1]["finished_utc"]))
         self.result_files.extend({card.sha256(data) for data in results.values()} - set(self.result_files))
         self.save_index(index)
         outcome.write_results(results, self.result_files)
-        print((self.folder.path / "table.md").read_text(encoding="ascii"), end="")
+        print(texts["table.md"], end="")
         print("\nFolder: %s" % self.folder.path)
         if self.suite.pack and not self.suite.about["default_min_passed"]:  # the same rule as in quick
             print("\n".join(self.suite.about["evidence"]))
         slow = [row["label"] for row, failures, _ in made if failures and outcome.no_text(
-            failures, () if row["source"] != "imported" else outcome.without_reason(self.folder.answers(row["label"])))]
+            failures, () if row["source"] != "imported" else outcome.without_reason(seen.answers(row["label"])))]
         if slow:
             print("Note: some answers of %s %s" % (", ".join(slow), outcome.no_text_hint(self.args.max_tokens)))
         thinks = [row["label"] for row in rows if row["answers_with_thinking"]]
@@ -684,7 +859,7 @@ class Sweep:
             base = next((row for row in rows if row["label"] == self.options["baseline"]), None)
             alone = [row["label"] for row in rows if row["state"] == "not_compared"]
             # If the baseline has a record, the text screen refused the comparison with it.
-            unlike = [] if base and base["state"] == "no_answer" else alone
+            unlike = [] if base and base["state"] == "no_answer" else [label for label in alone if label not in self.change]
             waits = alone if base and base["label"] in self.change else []  # they need another start of the baseline
             how = self.change.get(base["label"]) if waits else None
             stuck = [label for label in bad if self.change.get(label) is True or (label in waits and how is True)]
@@ -715,8 +890,32 @@ class Sweep:
         elif self.args.min_passed is None and self.args.baseline is None and self.args.min_system_passed is None:
             words += "No limits were given, so there are counts and no result."
         elif not bad:
-            words += "every target is within the limits of this sweep."
-        return words.strip()
+            words += "every target %sis within the limits of this sweep." % (
+                "" if self.options["baseline"] in (None, outcome.STORED) else "that was compared ")
+        return " ".join([words.strip(), *self.not_compared(rows)])
+
+    def yardstick(self, rows):
+        """The row of the baseline, or the digests in the stored record. None if there is no baseline with answers."""
+        if self.stored:
+            return {"answers_sha256": None, "model_sha256": None, **card.parse(card.decode(self.stored, "--baseline"))["source"]}
+        return next((row for row in rows if row["label"] == self.options["baseline"] and row["state"] == "answered"), None)
+
+    def not_compared(self, rows):
+        """What a reader must know about the comparison: a baseline that is a target is only the yardstick."""
+        base = self.yardstick(rows)
+        if base is None:
+            return []
+
+        def asked(label):
+            target = next(t for t in self.targets if t["label"] == label)
+            return (endpoint.read_url(target["url"])[0], target["model"]) if target["kind"] == "server" else os.path.realpath(
+                target["path"])
+        same = [row["label"] for row in rows if row is not base and row["state"] == "answered" and (
+            not self.stored and asked(row["label"]) == asked(base["label"])
+            or row["model_sha256"] and row["model_sha256"] == base["model_sha256"])]
+        return ([] if self.stored else ["The baseline %s itself was not compared." % base["label"]]) + ([
+            "The same model as the baseline: %s. This shows only whether a second run gives the same answers." % ", ".join(same)]
+            if same else [])
 
 
 # ---------------------------------------------------------------- the check of a folder
@@ -763,7 +962,7 @@ def index_difference(root, folder, index, suite):
     """The first thing in the index that cannot be right, or None. What the table shows is compared with the table."""
     ours = SYSTEM_LIMIT in index["options"]
     options, target = (OPTION_KEYS | {SYSTEM_LIMIT}, TARGET_KEYS | {"system_passed"}) if ours else (OPTION_KEYS, TARGET_KEYS)
-    parts = [("index.json", index, INDEX_KEYS, {ENVIRONMENT}), ("options", index["options"], options, {ALLOWED})]
+    parts = [("index.json", index, INDEX_KEYS, {ENVIRONMENT, OTHERS}), ("options", index["options"], options, {ALLOWED})]
     parts += [("targets[%d]" % i, entry, target, MADE_KEYS) for i, entry in enumerate(index["targets"])]
     parts += [("runs[%d]" % i, run, RUN_KEYS, {ENVIRONMENT}) for i, run in enumerate(index["runs"])]
     for part in parts:
@@ -779,6 +978,8 @@ def index_difference(root, folder, index, suite):
                                         or index["options"]["baseline"] is None):
         return "%s: the index has %s, expected is a number from 1 to %d, and a baseline" % (
             ALLOWED, ascii(allowed), len(suite.tasks) - 1)
+    if not set(index.get(OTHERS, ())) <= set(index["files"]):
+        return "%s: it has a name that is not in files" % OTHERS
     if index.get(ENVIRONMENT) != index["runs"][-1].get(ENVIRONMENT):
         return "environment: it is not the one of the last start"
     path, want = folder.path / BASELINE, index["options"]["baseline_record_sha256"]
@@ -841,7 +1042,7 @@ def compare_folder(root, folder, index):
         raise Stop("this sweep has not finished. Run it again to continue it")
     for entry in index["targets"]:
         if not LABEL.fullmatch(entry["label"]):
-            raise Stop("index.json has a label that cannot be used")
+            raise Stop("index.json has a label that cannot be used. Check a complete copy of the folder that nobody changed")
     head = card.decode(card.read(str(folder.path / "table.csv"), "table.csv"), "table.csv").split("\n")[0]
     if head == ",".join(COLUMNS + (() if SYSTEM_LIMIT in index["options"] else SYSTEM_COLUMNS)):
         return "index.json, options: %s is %s, but table.csv has %s columns for it" % (
@@ -854,7 +1055,7 @@ def compare_folder(root, folder, index):
                                                            ", so an earlier copy with the same version number made it, or "
                                                            "table.csv was changed" if same else ""))
     if not (folder.path / TASKS).is_file():
-        raise Stop("tasks.jsonl is missing")
+        raise Stop("tasks.jsonl is missing. Check a complete copy of the folder.")
     suite = outcome.Suite(root, folder.path / TASKS)
     unknown = other_pack(suite, index["tasks"])
     if unknown:
@@ -872,7 +1073,7 @@ def compare_folder(root, folder, index):
     except (Stop, card.Refused) as exc:
         version = "" if index["tool_version"] == __version__ else (
             ". The sweep was made with quantcheck %s and this is %s" % (index["tool_version"], __version__))
-        raise Stop("a record cannot be used: %s%s" % (exc, version)) from None
+        raise card.Refused((outcome.explained(exc).rstrip(".") if isinstance(exc, Stop) else str(exc)) + version) from None
     rows = [row for row, _, _ in made]
     if unknown:
         kinds = kinds_of(folder)
@@ -910,11 +1111,15 @@ def compare_folder(root, folder, index):
         if present[name] != index["files"][name]:
             return "index.json, SHA-256 of %s: the index has %s, the file has %s" % (
                 name, ascii(index["files"][name]), present[name]), None
-    done = sum(row["tasks"] is not None for row in rows)
+    answers, baseline = sum(row["tasks"] is not None for row in rows), index["options"]["baseline"]
+    pairs = "none, there is no baseline" if baseline is None else "%d of %d" % (
+        sum(row["newly_failed"] is not None for row in rows), sum(row["label"] != baseline for row in rows))
     return None, ("equal: the table in 3 forms and %d cards were made again from %d records, and %d files have the SHA-256 "
-                  "in index.json. %d of %d targets have a result. The limits, the times, the seconds, the timeout and the "
-                  "targets without a result are only in index.json and the table. Earlier starts are only in index.json."
-                  % (sum(facts is not None for _, _, facts in made), done, len(present), done, len(rows))
+                  "in index.json. Records saved: %d. Targets with an answer: %d of %d. Comparisons made: %s. The limits, the times, "
+                  "the seconds, the timeout and the targets without a result are only in index.json and the table. Earlier starts "
+                  "are only in index.json."
+                  % (sum(facts is not None for _, _, facts in made), answers, len(present),
+                     sum(entry["record_sha256"] is not None for entry in index["targets"]), answers, len(rows), pairs)
                   + (" The pack name, its version and the column failed_tasks_written_to_find could not be compared, because "
                      "this quantcheck does not have this version of the pack." if unknown else ""))
 
@@ -962,9 +1167,14 @@ def main(argv, root, installed):
             given = {name for name, value in vars(args)["given"].items() if value is not None}
             if given != {"check"} or args.target or args.force:
                 parser.error("--check takes no other options")
-            if not os.path.isdir(args.check):
-                raise Stop("--check: this is not a folder.")
-            found, equal = check_folder(root, args.check)
+            if not os.path.isfile(os.path.join(args.check, INDEX)):
+                raise Stop("--check: this is not the folder of a sweep, because there is no index.json in it. Give the --out-dir of "
+                           "a sweep.")
+            try:
+                found, equal = check_folder(root, args.check)
+            except card.Refused as exc:
+                raise Stop("--check: a file of this folder cannot be used: %s. Check a complete copy of the folder that nobody changed."
+                           % str(exc).replace("BLOCK_FILE", "a file in cards")) from None
             print("difference in " + found if found else equal)
             return int(found is not None)
         sweep = Sweep(args, root, installed)
@@ -974,9 +1184,10 @@ def main(argv, root, installed):
     except (Stop, packs.PackError, endpoint.EndpointError, card.Refused) as exc:
         note("quantcheck sweep: %s" % exc)
     except OSError as exc:
-        note("quantcheck sweep: cannot read or write a file (%s)." % (exc.strerror or type(exc).__name__))
+        note("quantcheck sweep: " + outcome.cannot_write(exc))
     except (KeyError, TypeError, ValueError, AttributeError, IndexError):  # exit 1 has a meaning, so never end with it here
-        note("quantcheck sweep: a file in the folder does not have the expected form.")
+        note("quantcheck sweep: a file in the folder does not have the expected form. Give a complete folder that nobody "
+             "changed, or a new --out-dir.")
     except KeyboardInterrupt:
         note("quantcheck sweep: stopped. Run the same command again to continue.")
         return 130

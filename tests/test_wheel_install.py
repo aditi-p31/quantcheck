@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "src"))
 import llm_quantcheck  # noqa: E402
 from llm_quantcheck import cli  # noqa: E402
 
-WHEEL_LIMIT = 200_000  # bytes. The first build measured 126 kB.
+WHEEL_LIMIT = 250_000  # bytes. With quick, sweep, card and the task packs the wheel measures 212 kB.
 SCRIPTS = "Scripts" if os.name == "nt" else "bin"
 EXE = ".exe" if os.name == "nt" else ""
 # Written out here on purpose, so a missing or stray file in pyproject.toml is noticed.

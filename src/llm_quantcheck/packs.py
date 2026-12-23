@@ -26,7 +26,8 @@ def path(name):
     known = about()["packs"]
     if name not in known:
         # The name is not repeated, because people paste a key into the wrong option.
-        raise PackError("unknown pack. The packs are %s." % " and ".join(known))
+        raise PackError("unknown pack. The packs are %s. Give one of these names, with --pack in quick and sweep or as --tasks "
+                        "builtin:NAME." % " and ".join(known))
     return FOLDER / (name + ".jsonl")
 
 

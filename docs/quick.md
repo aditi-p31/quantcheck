@@ -150,7 +150,8 @@ exit code is 0.
 
 `--baseline RECORD` takes the `record.private.json` of an earlier run with the same tasks. The run is then flagged if a
 task fails that passed there. The record must be about the same version of the pack. If it is not, the command says so before
-it asks anything. Then ask the old build again. With `--baseline` the limit of the pack is not used. Add `--min-passed` if you want both. A
+it asks anything. Then ask the old build again. If the server sends the old replies again, with the same reply ids, there is no
+result and the exit code is 2, because nothing was tested. A cache can do that. With `--baseline` the limit of the pack is not used. Add `--min-passed` if you want both. A
 record of a server and a record of a GGUF file cannot be compared.
 
 `--max-newly-failed N` goes with `--baseline`. The run is then flagged only if more than N tasks newly failed. Without it N is 0. It
@@ -232,6 +233,9 @@ program is on `PATH`. If it is missing, one line says so and what to do. The sec
 [command guide](cli.md#files-on-the-hugging-face-hub) describes. The record then has the SHA-256 of the model file. A
 record of a server has none.
 
+These options are only for a server and are refused with `--gguf`: `--no-seed`, `--strip-thinking`, `--allow-http`, `--key-header`,
+`--max-tokens-field` and `--timeout`.
+
 The file needs a chat template inside. A base model often has none. Then serve it with a template of your own and use
 `--base-url`. Before the program starts, `quick` looks at the file. It says if the file is missing, empty, a Git LFS pointer,
 not a GGUF file, or ends inside its own header, and exits 2. One line on stderr says that the run starts. Nothing more is printed
@@ -271,6 +275,9 @@ The run writes a new folder, `quantcheck-quick-TIME` or the one from `--out-dir`
 | `answers.jsonl`, `answers.jsonl.run.json` | the answers and what the server says about itself. Only for a server |
 | `run.json` | only for a GGUF file: the same kind of facts about the run |
 | `result_files.json` | only while a run is stopped: the SHA-256 of the `--junit` and `--json` files that it wrote |
+
+`answers.jsonl.partial` is there while the run works or if it stopped. `--junit` and `--json` cannot have one of these names in this
+folder. The task file and the baseline are read once, at the start.
 
 Which fact is where:
 

@@ -646,7 +646,7 @@ class Run:
     def check_names(self, finished=False):
         for path in (self.path, self.partial, self.record):
             if os.path.islink(path) or (os.path.lexists(path) and not os.path.isfile(path)):
-                raise EndpointError("--save-answers: a needed name is taken by a link or a folder.", again=False)
+                raise EndpointError("--save-answers: a needed name is taken by a link or a folder.", again=False, change="cause")
         if os.path.exists(self.path) and not finished:
             raise EndpointError("--save-answers: the file already exists. Give a new name, or score it with "
                                 "quantcheck text --tasks TASKS --answers ANSWERS.", again=False)
@@ -678,7 +678,7 @@ class Run:
             self.stream = None  # the run that held the lock has just removed the file
             stream.close()
         raise EndpointError("another run is using this name for --save-answers. Wait for its end, or give a new name.",
-                            again=False)
+                            again=False, change="cause")
 
     def close(self, drop=False):
         """Release the lock. The .partial file goes if it is empty, with drop=True, or if its answers have their final name.
@@ -825,7 +825,8 @@ class Run:
                 return True
         except (ValueError, KeyError, RecursionError):
             pass
-        raise EndpointError("--save-answers: a .run.json file with this name already exists. Give a new name.", again=False)
+        raise EndpointError("--save-answers: a .run.json file with this name already exists. Give a new name.", again=False,
+                            change=True)
 
     def named(self):
         """True if the answers file is there and holds exactly these answers."""
@@ -933,7 +934,7 @@ class Run:
         facts, problem = self.compare(read, True)
         if problem:
             raise EndpointError("%s The answer to %s was not saved. Run the same command again with the server as it was, or "
-                                "start with a new name for --save-answers." % (problem, place), again=False)
+                                "start with a new name for --save-answers." % (problem, place), again=False, change="cause")
         self.unconfirmed = False
         new = {k: v for k, v in facts.items() if k not in self.known()}
         if new:
@@ -953,7 +954,7 @@ class Run:
                                 again=False, change=True)
         if problem:
             raise EndpointError(problem + " No task was sent. Run the same command again with the server as it was, or "
-                                "start with a new name for --save-answers.", again=False)
+                                "start with a new name for --save-answers.", again=False, change="cause")
         self.late = {k: v for k, v in facts.items() if k not in self.head["server"]}
         if not last:
             gone = sorted(public(self.known()).keys() - facts.keys())
@@ -1292,10 +1293,10 @@ def collect(args, root, installed, state):
         try:
             scripts.screen.label_hash(args.model)
         except ValueError:
-            raise EndpointError("--model is not a usable name.") from None
+            raise EndpointError("--model is not a usable name.", change="target") from None
         reason = scripts.refuses(screen_args(own), tasks, tasks_hash, own.baseline)
     if reason:
-        raise EndpointError("the text screen would refuse these options (%s)." % reason)
+        raise EndpointError("the text screen would refuse these options (%s)." % reason, change=True)
     settings = {"tasks_sha256": tasks_hash, "url": url, "model": args.model, "temperature": 0,
                 "seed": None if args.no_seed else scripts.screen.DEFAULTS["seed"], "max_tokens": args.max_tokens,
                 "stream": False}

@@ -112,6 +112,34 @@ def count(value, what):
     return value
 
 
+def percent(value, what):
+    require(number(value, what) <= 100, "the result has no usable " + what)
+    return value
+
+
+def agrees(value, entries, what):
+    """The summary number has to be the one that the entries of the same file give. None: the file has no such entries."""
+    require(entries is None or value == entries, "the %s does not fit the entries of the same report" % what)
+    return value
+
+
+def flags_of(summary, total, items, what):
+    """The number of prompts with a flag. Checked against the list of these prompts and the count of each flag."""
+    flagged = count(summary.get("n_flagged"), "prompt flags of " + what)
+    require(flagged <= total and count(summary.get("same_as_reference", 0), "prompt counts of " + what) <= total,
+            "the result has no usable prompt flags of " + what)
+    listed, counts = summary.get("flags_by_prompt_id"), summary.get("flag_counts")
+    if listed is not None:
+        require(type(listed) is dict and all(type(f) is list and f and all(type(x) is str for x in f) for f in listed.values()),
+                "the result has no usable prompt flags of " + what)
+        agrees(flagged, len(listed), "number of prompts with a flag of " + what)
+        names = [flag for flags in listed.values() for flag in flags]
+        agrees(counts, None if counts is None else {name: names.count(name) for name in names}, "count of each flag of " + what)
+        require(items is None or set(listed) <= {row.get("id") for row in items if type(row) is dict},
+                "a flagged prompt of %s is not in the list of prompts" % what)
+    return flagged
+
+
 def readable(ratio, threshold):
     """The ratio with 4 decimals, or with more if 4 would show it on the other side of the threshold or equal to it."""
     def side(value):
@@ -153,6 +181,18 @@ def finish(facts, name, data, command):
 
 # ---------------------------------------------------------------- the three kinds of saved result
 
+# What to give if the text screen refuses a record. All other codes are about one of the files.
+STEPS = {
+    "different_suite_or_grader": "The task file or the QuantCheck version differs from the one that wrote the record. Give the "
+                                 "task file of the record with --tasks",
+    "baseline_required": "--fail-on-regression needs a baseline. Add --baseline, or leave --fail-on-regression out",
+    "invalid_minimum": "Give --min-passed a number from 1 to the number of tasks",
+    **dict.fromkeys(("incompatible_sources", "incompatible_live_inputs", "same_export_build", "no_passing_baseline_tasks"),
+                    "Give another record with --baseline"),
+}
+FILES = "Give RESULT and --baseline as quantcheck text --save wrote them, and the task file of that run with --tasks"
+
+
 def compare_file(entry, what):
     require(type(entry) is dict and type(entry.get("meta")) is dict and type(entry.get("perplexity")) is dict,
             "the report has no complete entry for " + what)
@@ -182,14 +222,25 @@ def compare_facts(folder):
     prompts = rep.get("prompts")
     require(prompts is None or type(prompts) is dict, "the report is not complete")
     total = count(prompts.get("n_prompts"), "number of prompts") if prompts else None
+    items = prompts.get("items") if prompts else None
+    require(items is None or type(items) is list, "the report is not complete")
+    agrees(total, None if items is None else len(items), "number of prompts")
     prompt_gate = settings.get("fail_on_prompt_flags")  # reports before this setting existed do not have it
     require(prompt_gate is None or type(prompt_gate) is bool and (prompts or not prompt_gate),
             "the result has no usable prompt gate")
     reference = compare_file(rep.get("reference"), "the reference")
+    chunks, context = count(settings.get("chunks"), "number of chunks"), count(settings.get("ctx"), "context size")
+
+    def same_work(entry, what):
+        for name, want, words in (("n_chunks", chunks, "number of chunks"), ("chunks_scored", chunks, "number of scored chunks"),
+                                  ("n_ctx", context, "context size")):
+            agrees(want, entry["perplexity"].get(name), "%s of %s" % (words, what))
+    same_work(rep["reference"], "the reference")
     rows = []
     for i, entry in enumerate(builds, 1):
         what = "build %d" % i
         row = compare_file(entry, what)
+        same_work(entry, what)
         ratio, flagged = number(entry.get("ratio"), "ratio of " + what), entry.get("flagged")
         # Reports before gates_failed existed had one gate, the perplexity threshold.
         gates = entry.get("gates_failed", ["perplexity_threshold"] if flagged else [])
@@ -205,11 +256,17 @@ def compare_facts(folder):
             require(type(entry["kl"]) is dict, "the report is not complete")
             # llama.cpp works with rounded values, so a mean near zero can come out just below it.
             row["mean_kld"] = number(entry["kl"].get("mean_kld"), "KL divergence of " + what, least=-1)
-            row["same_top_token_percent"] = number(entry["kl"].get("same_top_p_percent"), "KL divergence of " + what)
+            row["same_top_token_percent"] = percent(entry["kl"].get("same_top_p_percent"), "percent of the same top token of " + what)
+            printed = entry.get("kl_sections")  # by llama.cpp
+            if printed:
+                agrees(row["same_top_token_percent"], printed["Token probability statistics"]["Same top p"]["value"],
+                       "percent of the same top token of " + what)
+            if printed and not -0.001 < row["mean_kld"] < 0:  # a value just below zero is shown as it is
+                agrees(row["mean_kld"], printed["KL divergence statistics"]["Mean KLD"]["value"], "mean KL divergence of " + what)
+        require(prompts or entry.get("prompt_summary") is None, "%s has prompt flags, and the report has no prompts" % what)
         if prompts:
             require(type(entry.get("prompt_summary")) is dict, "the report is not complete")
-            row["prompts_flagged"] = count(entry["prompt_summary"].get("n_flagged"), "prompt flags of " + what)
-            require(row["prompts_flagged"] <= total, "the result has no usable prompt flags of " + what)
+            row["prompts_flagged"] = flags_of(entry["prompt_summary"], total, items, what)
         require(("prompt_flags" in gates) is bool(prompt_gate and row["prompts_flagged"]),
                 "the gates of %s do not fit its prompt flags" % what)
         rows.append(row)
@@ -219,8 +276,8 @@ def compare_facts(folder):
     found = LLAMA.search(str(llama.get("perplexity_version"))) if type(llama) is dict else None
     facts = start("compare", matching(VERSION, rep.get("quantcheck_version"), "version"),
                   utc(rep.get("created_utc")), result="flagged" if code else "not flagged")
-    facts.update(threshold=threshold, chunks=count(settings.get("chunks"), "number of chunks"),
-                 context=count(settings.get("ctx"), "context size"), text_file=plain_name(text.get("name")),
+    facts.update(threshold=threshold, chunks=chunks, context=context,
+                 text_file=plain_name(text.get("name")),
                  text_sha256=matching(DIGEST, text.get("sha256"), "SHA-256 of the text"),
                  llama_cpp="build %s, commit %s" % tuple(g for g in found.groups() if g) if found else None,
                  prompts=total, fail_on_prompt_flags=prompt_gate, reference=reference, builds=rows)
@@ -235,7 +292,7 @@ def code_facts(root, folder):
                 Path(work, name).write_bytes(read(path, name))
         code, found, reason = ask(root, "harness/intoto.py", "verify-run", "--fail-on-flag", "--", work)
         require((code, found.get("decision")) in ((0, "screen_passed"), (3, "review_required")),
-                "quantcheck verify does not accept this record. " + reason)
+                "RESULT: quantcheck verify does not accept this record. Give the folder as quantcheck screen wrote it. " + reason)
         statement = Path(work, "statement.json").read_bytes()
         record = parse(decode(Path(work, "run_record.json").read_bytes(), "run_record.json"))
     harness = record.get("harness")
@@ -254,16 +311,33 @@ def code_facts(root, folder):
 def text_facts(root, path, tasks, baseline=None, minimum=None, block=False):
     require(minimum is None or minimum > 0, "--min-passed must be at least 1")
     require(tasks, "a record of quantcheck text needs its task file. Add --tasks TASKS.jsonl")
+    from llm_quantcheck import cli, doctor, reasons
     record = read(path, "RESULT")
-    require(str(parse(decode(record, "RESULT")).get("schema")).startswith("quantcheck.text.record."),
-            "RESULT is not a record that quantcheck text --save wrote")
+    try:
+        schema = str(parse(decode(record, "RESULT")).get("schema"))
+    except Refused as exc:
+        raise Refused("RESULT cannot be used: %s. Give the file that quantcheck text --save wrote, or the record.private.json of "
+                      "quantcheck quick" % exc) from None
+    require(schema.startswith("quantcheck.text.record."), "RESULT is not a record that quantcheck text --save wrote. Give that "
+            "file, or the record.private.json of quantcheck quick")
+    for option, value, step in (("--tasks", tasks, "the task file of the record"),
+                                ("--baseline", baseline, "a file that quantcheck text --save wrote")):
+        for problem in cli.text_problems([option, str(value)]) if value else ():
+            raise Refused(problem if "Give" in problem else "%s Give %s" % (problem, step))
+    require(not baseline or not os.path.samefile(path, baseline), "RESULT and --baseline are the same file, so nothing would be "
+            "compared. Give the record of another run with --baseline, or leave it out")
     old = read(baseline, "--baseline") if baseline else None
     with tempfile.TemporaryDirectory(prefix="quantcheck-") as work:
         def private(name, data):  # check and read the same bytes
             Path(work, name).write_bytes(data)
             return str(Path(work, name))
 
-        args = ["--tasks=" + private("tasks", read(tasks, "--tasks")), "--replay=" + private("record", record)]
+        tasks = private("tasks", read(tasks, "--tasks"))
+        try:
+            doctor.load(root, "text_checks").load_tasks(tasks)
+        except ValueError as exc:
+            raise Refused("--tasks: %s. Give the task file of the record" % exc) from None
+        args = ["--tasks=" + tasks, "--replay=" + private("record", record)]
         command = "quantcheck card --check CARD.md --tasks TASKS.jsonl"
         if minimum is not None:
             args.append("--min-passed=%d" % minimum)
@@ -277,9 +351,8 @@ def text_facts(root, path, tasks, baseline=None, minimum=None, block=False):
         code, found, _ = ask(root, "harness/text_screen.py", *args)
     if code not in (0, 1) or found.get("status") not in (("flagged",) if code else ("within_limits", "measured")):
         reason = str(found.get("reason", "no result"))
-        raise Refused("quantcheck text does not accept this record with these options: " + reason + (
-            ". The task file or the QuantCheck version differs from the one that wrote the record"
-            if reason == "different_suite_or_grader" else ""))
+        raise Refused("quantcheck text does not accept this record with these options: %s. %s" % (
+            reason, STEPS[reason] if reason in STEPS else "%s. %s" % (reasons.meaning(reason), FILES)))
     saved = parse(decode(record, "RESULT"))
     source = saved["source"]
     # The record holds no version, no date and no limits. What was measured and the result under the
@@ -307,12 +380,19 @@ def make(root, result, tasks=None, baseline=None, minimum=None, block=False):
         found = [name for name in ("report.json", "statement.json") if os.path.lexists(os.path.join(result, name))]
         require(len(found) < 2, "RESULT holds a comparison and a code screen. Give a folder with one result")
         require(not options, "--tasks, --baseline, --min-passed and --fail-on-regression are for a record of "
-                             "quantcheck text")
+                             "quantcheck text. Leave them out for a folder")
         if not found and os.path.lexists(os.path.join(result, "summary.json")):
-            raise Refused("a --share-only summary has no file digests and no date, so there is no card for it")
-        require(found, "RESULT is a folder without report.json or statement.json")
-        return compare_facts(result) if found == ["report.json"] else code_facts(root, result)
-    require(os.path.isfile(result), "RESULT: no such file or folder")
+            raise Refused("a --share-only summary has no file digests and no date, so there is no card for it. Give the folder of a "
+                          "run without --share-only")
+        require(found, "RESULT is a folder without report.json or statement.json. Give the folder that quantcheck compare or "
+                       "quantcheck screen wrote")
+        if found == ["statement.json"]:
+            return code_facts(root, result)
+        try:
+            return compare_facts(result)
+        except Refused as exc:
+            raise Refused("RESULT: %s. Give the folder of a finished run as quantcheck compare wrote it" % exc) from None
+    require(os.path.isfile(result), "RESULT: no such file or folder. Give the file or the folder that an earlier run wrote")
     require(os.path.basename(result) not in ("report.json", "statement.json"),
             "give the folder of this file, not the file")
     return text_facts(root, result, tasks, baseline, minimum, block)
@@ -457,6 +537,18 @@ def find_block(text):
     return lines, first[0], last[0]
 
 
+def read_block(path):
+    """The text of BLOCK_FILE. It has to be a JSON object or hold one card."""
+    step = "Give --check a file with the text that quantcheck card printed"
+    require(os.path.isfile(path), "BLOCK_FILE: file not found. " + step)
+    try:
+        text = decode(read(path, "BLOCK_FILE"), "BLOCK_FILE")
+        parse(text) if is_json(text) else find_block(text)
+    except Refused as exc:
+        raise Refused("%s%s. %s" % ("" if "BLOCK_FILE" in str(exc) else "BLOCK_FILE: ", exc, step)) from None
+    return text
+
+
 def markdown_difference(text, facts):
     """None if the block is exactly the one that the result gives, or a text that names the first difference."""
     lines, first, last = find_block(text)
@@ -571,7 +663,7 @@ def main(argv, root):
     args = build_parser().parse_args(argv)
     try:
         require(root, "the bundled scripts are missing. Reinstall the package")
-        text = decode(read(args.check, "BLOCK_FILE"), "BLOCK_FILE") if args.check is not None else None
+        text = read_block(args.check) if args.check is not None else None
         facts = make(root, args.result, args.tasks, args.baseline, args.min_passed, args.fail_on_regression)
         if text is not None:
             found = difference(text, facts)
@@ -580,11 +672,11 @@ def main(argv, root):
             output = as_json(facts) if args.format == "json" else markdown(facts)
         output.encode("ascii")
     except Exception as exc:  # exit 1 means a difference, so nothing else may end with it
-        message = "an input has a value that cannot be used"
+        message = "an input has a value that cannot be used. Give RESULT as the command that made it wrote it"
         if isinstance(exc, Refused):
             message = str(exc)
         elif isinstance(exc, OSError):
-            message = "a file cannot be read or written"
+            message = "a file cannot be read or written (%s). Give files that can be read" % (exc.strerror or type(exc).__name__)
         print("quantcheck card: %s." % message.rstrip("."), file=sys.stderr)
         return 2
     if text is not None:

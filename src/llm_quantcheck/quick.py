@@ -1,4 +1,5 @@
 """The first check of one model: a bundled task pack, a running server or one GGUF file, one screen of output."""
+import contextlib
 import datetime
 import http.client
 import json
@@ -34,6 +35,8 @@ RUN_FILE, RUN_SCHEMA = "run.json", "quantcheck.quick.run.v1"  # of a run on a GG
 RUN_NOTICE = ("Written by quantcheck quick. It is not a part of the record. The model file is named without its folders. The "
               "record has its SHA-256.")
 WRITTEN, WRITTEN_SCHEMA = "result_files.json", "quantcheck.quick.result_files.v1"  # only in the folder of a stopped run
+RESULTS = ("record.private.json", "card.md", "answers.jsonl", RUN_FILE)
+OWN_NAMES = (*RESULTS, "answers.jsonl.partial", "answers.jsonl.run.json", WRITTEN)  # every name that a run uses in its folder
 # What keys look like: a known beginning, or a long run of letters and digits.
 SECRET = re.compile(r"(?i)(?<![a-z0-9])(sk|hf|gh[a-z]|xox[a-z]|bearer|github_pat)[-_ ]|AIza|AKIA|eyJ|[a-z0-9]{20}")
 # These answers can come from a model server that needs a key or is still loading.
@@ -271,42 +274,41 @@ def build_parser():
     return parser
 
 
-def make_folder(args, root, installed):
-    """Return (folder, True if this run made it)."""
+def make_folder(args, root, installed, look=False):
+    """Return (folder, True if this run made it). With "look" the same is checked and nothing is made."""
     folder = args.out_dir or datetime.datetime.now(datetime.timezone.utc).strftime("quantcheck-quick-%Y%m%dT%H%M%SZ")
     if installed and cli.inside(folder, root.parent):
         raise Stop("refusing to write inside the installed package. Give an --out-dir outside it.")
     made = not os.path.lexists(folder)
     if made:
-        os.mkdir(folder, 0o700)
+        if not os.path.isdir(os.path.dirname(os.path.abspath(folder))):
+            raise Stop("--out-dir: the parent folder does not exist. Make it first, or give a folder in one that exists.")
+        if not look:
+            os.mkdir(folder, 0o700)
     elif not os.path.isdir(folder):
-        raise Stop("--out-dir is not a folder.")
-    elif any(os.path.lexists(os.path.join(folder, name)) for name in ("record.private.json", "card.md", "answers.jsonl",
-                                                                          RUN_FILE)):
+        raise Stop("--out-dir is not a folder. Give a new name.")
+    elif any(os.path.lexists(os.path.join(folder, name)) for name in RESULTS):
         raise Stop("--out-dir already holds a run. Give a new folder.")
     return folder, made
 
 
 def written_before(folder):
-    """The SHA-256 of the --junit and --json files that a stopped run of this folder wrote. The rule is that of sweep."""
+    """The SHA-256 of the --junit and --json files that a stopped run of this folder wrote, and that of the file with this list.
+    The rule is that of sweep.
+    """
     path = Path(folder or "", WRITTEN)
-    if not folder or not path.is_file() or path.is_symlink():
-        return []
-    data = card.parse(card.decode(card.read(str(path), WRITTEN), WRITTEN))
-    found = data.get("sha256")
+    if not folder or not os.path.lexists(path):
+        return [], None
+    data, found = {}, None
+    if path.is_file() and not path.is_symlink():
+        raw = card.read(str(path), WRITTEN)
+        with contextlib.suppress(card.Refused):
+            data = card.parse(card.decode(raw, WRITTEN))
+            found = data.get("sha256")
     if data.get("schema") != WRITTEN_SCHEMA or type(found) is not list or not all(
             isinstance(x, str) and card.DIGEST.fullmatch(x) for x in found):
         raise Stop("%s in the --out-dir folder was not written by this version of quantcheck. Give a new folder." % WRITTEN)
-    return found
-
-
-def replace(path, data):
-    """Write one of our own files. A reader sees the old one or the new one, never a part."""
-    pending = Path(str(path) + ".new")
-    if pending.is_file() or pending.is_symlink():
-        pending.unlink()
-    outcome.write(pending, data)
-    os.replace(pending, path)
+    return found, card.sha256(raw)
 
 
 def unfinished(folder):
@@ -326,11 +328,13 @@ def check(args, root, installed):
     default = args.min_passed is None and args.baseline is None and suite.pack and suite.about["default_min_passed"]
     minimum = default or args.min_passed
     outcome.check_allowed(args.max_newly_failed, args.baseline, suite)
-    ours = written_before(args.out_dir)
-    outcome.new_files({"--junit": args.junit, "--json": args.json}, root, installed, ours)
+    ours, listed_in = written_before(args.out_dir)
+    outcome.new_files({"--junit": args.junit, "--json": args.json}, root, installed, ours, args.out_dir, OWN_NAMES)
+    baseline = None
     if args.baseline is not None:
         # A record that cannot be a baseline stops here and not after the run.
-        outcome.usable_baseline(root, suite, args.baseline, bool(args.gguf))
+        baseline = outcome.usable_baseline(root, suite, args.baseline, bool(args.gguf))
+    make_folder(args, root, installed, look=True)
     options = outcome.options_of(args)
     if args.gguf:
         problem = outcome.needs_llama(root, args.llama_bin)
@@ -354,12 +358,14 @@ def check(args, root, installed):
     def finish(code, folder=args.out_dir, times=None):
         files = outcome.results(args, "quick", suite, minimum, outcome.STORED if args.baseline else None, [row], code,
                                 times or (begun, endpoint.now()))
-        if files and unfinished(folder):  # so that the same command can replace them
+        path = Path(folder or "", WRITTEN)
+        old = folder and outcome.is_ours(path, [listed_in])  # else a file of somebody else has this name now
+        if files and unfinished(folder) and (old or not os.path.lexists(path)):  # so that the same command can replace them
             digests = sorted({card.sha256(data) for data in files.values()} | set(ours))
-            replace(Path(folder, WRITTEN), as_json({"schema": WRITTEN_SCHEMA, "sha256": digests}))
+            outcome.replace(path, as_json({"schema": WRITTEN_SCHEMA, "sha256": digests}))
         outcome.write_results(files, ours)
-        if folder and not unfinished(folder) and os.path.isfile(os.path.join(folder, WRITTEN)):
-            os.unlink(os.path.join(folder, WRITTEN))
+        if old and not unfinished(folder):
+            os.unlink(path)
         return code
 
     if target or problem:
@@ -378,6 +384,12 @@ def check(args, root, installed):
         if target:
             outcome.server_record(root, installed, suite, target, Path(folder, "answers.jsonl"), record, options, "--base-url",
                                   "Run %s again" % same, outcome.environment())
+            copied = baseline and outcome.replayed(Path(folder, "answers.jsonl"), record, baseline)
+            if copied == outcome.ONE_ID:
+                note("quantcheck quick: " + copied)
+            elif copied:
+                raise Stop("%s. With --baseline this run would test nothing. Start again with a new --out-dir and without the "
+                           "cache or the proxy." % copied, change=True)
             run = card.parse(Path(folder, "answers.jsonl.run.json").read_text(encoding="utf-8"))
         else:
             note("quantcheck quick: starting llama-server with %s and asking %d tasks. %s more is printed until all are done"
@@ -390,10 +402,10 @@ def check(args, root, installed):
             outcome.file_record(suite, args.gguf, record, options)
             run.update(answers=len(suite.tasks), record_sha256=card.sha256(record.read_bytes()), finished_utc=endpoint.now())
             outcome.write(run_file, as_json(run))
-        report, failures = outcome.judge(root, suite, record, minimum, args.baseline)
+        report, failures = outcome.judge(root, suite, record, minimum, baseline)
         outcome.allow(report, args.max_newly_failed)
         block_new = args.baseline is not None and not args.max_newly_failed
-        text = card.markdown(card.make(root, str(record), suite.path, args.baseline, minimum, block_new))
+        text = card.markdown(card.make(root, str(record), suite.path, baseline, minimum, block_new))
     except (Stop, card.Refused) as exc:
         exc = with_advice(exc, args, root, same if target else None, folder)
         if made and not os.listdir(folder):
@@ -463,14 +475,15 @@ def main(argv, root, installed):
         return cli.fail("the bundled scripts are missing. Reinstall the package.")
     if args.gguf and (args.model or args.base_url or args.key_env or args.list):
         parser.error("--gguf takes a file, so --model, --base-url, --key-env and --list do not fit")
-    if args.gguf and (args.key_header or args.strip_thinking or args.max_tokens_field != endpoint.TOKEN_FIELDS[0]):
-        parser.error("--key-header, --strip-thinking and --max-tokens-field are for a server and do not fit --gguf")
+    wrong = outcome.server_options(args)
+    if args.gguf and wrong:
+        parser.error("these options are for a server and do not fit --gguf: %s. Leave them out" % ", ".join(wrong))
     try:
         return list_models(args, root) if args.list else check(args, root, installed)
     except (Stop, packs.PackError, endpoint.EndpointError, card.Refused) as exc:
         note("quantcheck quick: %s" % outcome.in_our_words(str(exc), "--base-url"))
     except OSError as exc:
-        note("quantcheck quick: cannot read or write a file (%s)." % (exc.strerror or type(exc).__name__))
+        note("quantcheck quick: " + outcome.cannot_write(exc))
     except KeyboardInterrupt:
         note("quantcheck quick: stopped.")
         return 130

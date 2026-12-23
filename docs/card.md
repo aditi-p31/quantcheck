@@ -124,7 +124,7 @@ QuantCheck version. So the card has two parts:
    `within_limits` or `flagged` and the failed gates, and says that the saved record holds no limits.
 
 Give the same `--min-passed`, `--baseline` and `--fail-on-regression` as in the run. The card can only show
-the limits you give. The minimum must be at least 1. Without `--min-passed` and `--fail-on-regression` the
+the limits you give. The baseline must be another file than the record. The minimum must be at least 1. Without `--min-passed` and `--fail-on-regression` the
 card shows counts only, and the second paragraph says that no limits were given. A baseline alone is not a
 limit. In JSON the two parts are the objects `measured` and `with_given_limits`. The second one is `null` if
 no limits were given. The card of a text record has no key `result` at the top level.
@@ -136,7 +136,9 @@ and the grader it was made with. The card has the SHA-256 of both.
 report. `quantcheck card` therefore checks `report.json` itself. It refuses a report if the
 comparison did not finish, if a pre-flight stop is in it, if a ratio does not equal the two perplexity values, if a flag does not
 fit the ratio and the threshold, if the failed gates do not fit the flags, if the exit code does not fit
-the failed gates, if the date is not valid, or if two files have the same SHA-256. A summary from
+the failed gates, if the date is not valid, or if two files have the same SHA-256. It also refuses a report if a number that the
+card shows is not the one that the entries of the report give: the prompts, the prompts with a flag, the chunks, the context size, the
+percent of the same top token and the mean KL divergence. A divergence just below zero is not compared. A field that an older report does not have is not compared. A summary from
 `--share-only` has no file digests and no date, so it gives no card.
 
 With `--allow-reference-type`, `quantcheck compare` accepts a reference that is itself quantized. A ratio

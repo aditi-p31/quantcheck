@@ -39,7 +39,7 @@ Asked with: at most 96 tokens for one answer, a fixed seed, at most 300 s for on
 
 | Label | Model asked for | Model as reported | Passed | Newly failed | Result with these limits: no task may fail that passed in the baseline f16 | Failed rules | Seconds |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| f16 (baseline) | demo:f16 | demo:f16 | 22 of 22 | - | measured | - | 0.1 |
+| f16 (baseline) | demo:f16 | demo:f16 | 22 of 22 | - | measured (not compared) | - | 0.1 |
 | q8-0 | demo:q8_0 | demo:q8_0 | 22 of 22 | 0 | within_limits | - | 0.1 |
 | q6-k | demo:q6_k | demo:q6_k | 22 of 22 | 0 | within_limits | - | 0.1 |
 | q5-k-m | demo:q5_k_m | demo:q5_k_m | 22 of 22 | 0 | within_limits | - | 0.1 |
@@ -68,7 +68,7 @@ has the digests. The last lines were:
 ```text
 Folder: study
 Note: every task with a system message failed for q2-k. To make this fail the sweep, give the same command with --min-system-passed 1, a limit of quick and sweep, not of the text screen.
-Exit 1: Flagged with the limits of this sweep: q4-k-m, q4-0, q3-k-m, q2-k.
+Exit 1: Flagged with the limits of this sweep: q4-k-m, q4-0, q3-k-m, q2-k. The baseline f16 itself was not compared.
 ```
 
 ## Targets
@@ -87,7 +87,8 @@ Exit 1: Flagged with the limits of this sweep: q4-k-m, q4-0, q3-k-m, q2-k.
 Three options are for servers and models that differ. They hold for all server targets: `--key-header NAME` sends each key
 in that header, `--max-tokens-field max_completion_tokens` changes the name of the token limit in a request, and
 `--strip-thinking` removes a thinking block at the start of an answer. The [quick guide](quick.md#a-server-with-a-key)
-describes them. With `--strip-thinking` all targets must be servers.
+describes them. With `--strip-thinking` or `--no-seed` all targets must be servers. `--allow-http`, `--timeout` and
+`--max-tokens-field` need at least one.
 
 A key goes only to the server on its own line. Each line can name another variable. The key is not printed or saved.
 
@@ -99,10 +100,14 @@ The tasks are the pack `smoke`, another `--pack NAME`, or your own file with `--
 
 - `--min-passed N`: a target with fewer passed tasks is flagged.
 - `--baseline LABEL`: this target runs first. Another target is flagged if it fails a task that the baseline passed,
-  also if both have the same total. This is the rule `--fail-on-regression` of `quantcheck text`.
+  also if both have the same total. This is the rule `--fail-on-regression` of `quantcheck text`. The baseline itself is not
+  compared. Its row and the last line say so, and there must be another target.
 - `--baseline RECORD`: the same, with the `record.private.json` of an earlier `quick`, or a file from the folder `records` of
   an earlier sweep. The old build is not asked again. The record must be about the same tasks, and at least one must have
   passed. If the value is both a label and a file, the label counts. Write `./NAME` for the file.
+  The file in which the same `--out-dir` keeps the record of a target is refused, because this target would be skipped, or with
+  `--force` replace its own baseline. If the baseline is another file with the same content as the saved record of a target, it
+  can be a copy of it. The target is then asked again, and the next start with this baseline skips it.
 
 ```sh
 quantcheck sweep --target "new=http://127.0.0.1:18080/v1 demo:q4_k_m" --baseline old/record.private.json --out-dir release
@@ -122,7 +127,7 @@ folder of the earlier run if you need to know.
 Without any of these there are counts and no result. A sweep has no default limit, also not for the pack `smoke`. A baseline must
 have passed at least one task. Servers and GGUF files cannot be compared with each other. Two GGUF files need the same
 chat template and tokenizer. If a target cannot be compared, its row says `not_compared` and why, and it has counts but no
-result.
+result. This also holds for a server that sent the old replies of the baseline again, with the same reply ids. A cache can do that.
 
 ## Exit codes
 
@@ -148,6 +153,9 @@ it was, if that is possible.
 The same command can also have the same `--junit` and `--json`. A new start replaces these files if this sweep wrote them
 and nobody changed them since.
 
+The task file and a stored baseline are read once, at the start. If you change them during the run, all targets still use what
+was read then. If a saved file of a target is changed during the run, this target gets no result.
+
 `--force` asks all targets that you give again. An older record is replaced only when the new one is complete. If a target
 gives no answers then, its row has no counts, its older record and the seconds of that record stay, and a start without
 `--force` uses it again.
@@ -169,13 +177,18 @@ means and what to do. A failed load alone does not show that a file is broken.
 Nothing here notices that a server now has another file under the same model name, or that a local GGUF file was changed.
 Use `--force` or a new folder after you change a build.
 
-You can change the limits or add targets for a later start. The old records are then used with the new limits. The table has
+You can change the limits or add targets for a later start. The old records are then used with the new limits, except one that can be the baseline itself, see `--baseline RECORD`. The table has
 the targets of the last start only. Another task file, seed setting, `--max-tokens`, `--max-tokens-field` or `--strip-thinking` needs a new folder.
 
 Two sweeps cannot work in the same folder at the same time. The builds are asked one after another, never at the same time.
 If one server holds all of them, it loads and unloads the models itself.
 
 ## The folder
+
+`--out-dir` is a new or empty folder, or one with the `index.json` of a sweep. This is the first file that a sweep writes. A sweep
+does not replace, delete or follow what no sweep wrote. It stops with exit 2 if the folder has other files and no such index, if
+`tasks.jsonl` or `baseline.private.json` is another file, or if one of these three files or a folder of the sweep is a link. Any other
+file or link in its way gets a new name, `NAME.kept-1`, and a line says so.
 
 | File | Content |
 |---|---|
@@ -185,7 +198,7 @@ If one server holds all of them, it loads and unloads the models itself.
 | `table.csv`, `table.jsonl`, `table.md` | the table in three forms |
 | `tasks.jsonl` | a copy of the task file |
 | `baseline.private.json` | a copy of the stored record. Only with `--baseline RECORD` |
-| `index.json` | the version, `environment`, the options, the targets, the times in UTC, the SHA-256 of every other file in the folder and of the `--junit` and `--json` files |
+| `index.json` | the version, `environment`, the options, the targets, the times in UTC, the SHA-256 of every other file in the folder and of the `--junit` and `--json` files. `other_files` names the files that no sweep wrote |
 | `unfinished/` | answers of a target that stopped in the middle. Only there if one did |
 
 `index.json` is written by `quantcheck sweep`. It is not a part of the records, and `quantcheck text` does not read it. An
@@ -234,8 +247,11 @@ temperature, the seed number, `stream`, `artifact_verified` and `schema` in that
 limit can be compared. Then it compares every file with the SHA-256 in `index.json`. For the folder above it printed:
 
 ```text
-equal: the table in 3 forms and 8 cards were made again from 8 records, and 36 files have the SHA-256 in index.json. 8 of 8 targets have a result. The limits, the times, the seconds, the timeout and the targets without a result are only in index.json and the table. Earlier starts are only in index.json.
+equal: the table in 3 forms and 8 cards were made again from 8 records, and 36 files have the SHA-256 in index.json. Records saved: 8. Targets with an answer: 8 of 8. Comparisons made: 7 of 7. The limits, the times, the seconds, the timeout and the targets without a result are only in index.json and the table. Earlier starts are only in index.json.
 ```
+
+An older record that was kept counts as a saved record, but its target has no answer. A target with `not_compared` is not one
+of the comparisons made. The baseline is not counted there.
 
 After one count in `table.md` was changed by hand, it printed this and exited 1:
 
@@ -273,7 +289,8 @@ quantcheck sweep: table.csv does not have the columns that this version of quant
 ```
 
 A folder from before `environment` was added is compared as it was written then, without the lines for failed tasks and without
-the line above each card.
+the line above each card. In a folder from before `other_files` was added, the row of the baseline does not say `(not compared)`.
+The same command goes on with such folders.
 
 A newer quantcheck can have a newer version of the pack. The folder has its own copy of the tasks, so the check still works.
 The name and version of the pack and the column `failed_tasks_written_to_find` cannot be compared then, and the last line
@@ -294,7 +311,7 @@ To cite the table, give the SHA-256 of `index.json`. It fixes every other file i
 
 `--junit FILE` and `--json FILE` work with `sweep` and with [quick](quick.md). The files must not exist yet, and their
 folder must exist. Only a sweep that is continued replaces its own files. For `sweep` they cannot be in the folder of
-`--out-dir`.
+`--out-dir`. For `quick` they can, but not with a name that `quick` uses [there itself](quick.md#files).
 
 - **JUnit.** One test suite for each target and one test case for each task. The message of a failure has the names of the
   failed rules. A failed task is a `failure` only if it is part of the reason for a flagged result. If it is inside the limits, or if there are no
@@ -327,7 +344,7 @@ q4-a=http://127.0.0.1:18080/v1 demo:q4_k_m
 q4-b=http://127.0.0.1:18080/v1 demo:q4_k_m
 ```
 
-The table then has one row for each. This shows if the same server gives the same count again with the same settings. It does not
+The table then has one row for each. If one of them is the baseline, the last line says that the other is the same model. This shows if the same server gives the same count again with the same settings. It does not
 show how the result changes with another seed or temperature, or after a restart of the server. Equal rows do not prove that
 the next run is equal.
 
