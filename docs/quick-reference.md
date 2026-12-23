@@ -59,7 +59,7 @@ broken answers. The command was
 `quantcheck quick --base-url http://127.0.0.1:18080/v1 --model demo:q2_k --out-dir second --details`:
 
 ```text
-Model asked for: demo:q2_k. Run started 2026-12-22T15:38:20Z with QuantCheck 3.7.0.dev0. This line is not part of the checked block.
+Model asked for: demo:q2_k. Run started 2026-12-22T15:38:20Z with QuantCheck 3.7.0. This line is not part of the checked block.
 Measured: 6 of 22 tasks passed (pack smoke version 2).
 
 Failed tasks:
@@ -140,7 +140,7 @@ It is about the answers of this server now. The model file behind it was not che
 The exit code was 1. For a stand-in with the right answers the output with `--details` begins like this, and the exit code was 0:
 
 ```text
-Model asked for: demo:q8_0. Run started 2026-12-22T15:38:21Z with QuantCheck 3.7.0.dev0. This line is not part of the checked block.
+Model asked for: demo:q8_0. Run started 2026-12-22T15:38:21Z with QuantCheck 3.7.0. This line is not part of the checked block.
 Measured: 22 of 22 tasks passed (pack smoke version 2).
 
 What the answers show, read by quick and not by the grader:
