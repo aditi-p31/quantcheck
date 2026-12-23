@@ -14,7 +14,7 @@ For text, configure the [eight protected variables](../text/ci/README.md#use-you
 python3 -ISB examples/ci/review.py text "$CANDIDATE" "$ATTEMPT"
 ```
 
-For code, set `SCREEN` to the directory containing the [recorded screen](../../README.md#quick-start-with-a-local-code-model). Set two protected variables, each with 64 lowercase hex digits.
+For code, set `SCREEN` to the directory containing the [recorded screen](../../docs/reference.md#quick-start-with-a-local-code-model). Set two protected variables, each with 64 lowercase hex digits.
 
 | Variable | Source |
 |---|---|

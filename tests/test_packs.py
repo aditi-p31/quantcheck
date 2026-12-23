@@ -137,7 +137,7 @@ class CommandTests(PackCase):
             for words in ("not yet with a real model", "not been run on a real model", "was not run on a real model",
                           "what each pack looks for", "what every task looks for", "20 bundled tasks"):
                 self.assertNotIn(words, text, path.name)
-        guide = (ROOT / "docs/cli.md").read_text(encoding="utf-8")
+        guide = (ROOT / "docs/cli-reference.md").read_text(encoding="utf-8")
         self.assertIn("asks a model on a running server %d bundled tasks" % len(self.tasks("smoke")), guide)
 
     def test_show(self):

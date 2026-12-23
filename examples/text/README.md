@@ -58,7 +58,7 @@ Export one finished answer per row. Omit optional fields the service does not su
 
 When present, cached and audio prompt counts and reasoning, audio and prediction completion counts in `prompt_tokens_details` or `completion_tokens_details` must be nonnegative integers or null. Known counts must fit their parent or reported total. Detail fields can occur on the row or under `usage`. Repeated values must agree. For `--answers`, these checks apply to the selected rows. A service can legitimately report a cache hit. Validation cannot recover metadata a collector omitted.
 
-Valid finish reasons are `stop`, `length` and `max_tokens`. The last two indicate a length stop. To score the normal output of [compare_fp16](../../README.md#checking-any-gguf-before-you-ship), pass the task file to its `--prompts` option, then give this command the same file through `--tasks`, plus `--answers compare-report/answers.jsonl --build BUILD_LABEL`. The comparison tool's prompt heuristics and these task rules are separate.
+Valid finish reasons are `stop`, `length` and `max_tokens`. The last two indicate a length stop. To score the normal output of [compare_fp16](../../docs/reference.md#checking-any-gguf-before-you-ship), pass the task file to its `--prompts` option, then give this command the same file through `--tasks`, plus `--answers compare-report/answers.jsonl --build BUILD_LABEL`. The comparison tool's prompt heuristics and these task rules are separate.
 
 ### Convert saved chat completions
 
