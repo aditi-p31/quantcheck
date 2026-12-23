@@ -259,6 +259,15 @@ class SwitchTests(InputCase):
                 self.assertIn("the server changed during the run that wrote the .partial file", self.refused(*more))
                 self.assertEqual(len(self.fake.server.seen), seen)
 
+    def test_the_folders_in_a_model_name_are_not_shown(self):
+        for number, (other, words) in enumerate((("/home/ana/q2.gguf", "'q2.gguf'"), ("/home/bob/q4.gguf", "the same name in another folder"))):
+            self.answers = self.work / ("%d.jsonl" % number)
+            self.fake.model = "/home/ana/q4.gguf"
+            self.fake.special[self.fake.count + 2] = lambda r, p, other=other: r.reply(200, dict(self.fake.completion(p), model=other))
+            line = self.refused()
+            self.assertIn("the model name in the replies changed from 'q4.gguf' to %s at task 2 of 3." % words, line)
+            self.assertNotRegex(line, "ana|bob")
+
     def test_the_wrong_server_for_a_continued_run_costs_no_answer(self):
         """No answer of the second run was saved, so the first server can still finish the run."""
         self.fake.special = {2: lambda r, p: r.reply(200, b"{"), 3: self.other}

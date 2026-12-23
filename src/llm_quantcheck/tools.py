@@ -34,10 +34,21 @@ PROBLEMS = {
     "wrong_function": "wrong function", "broken_json": "broken JSON arguments", "missing_field": "a field is missing",
     "unknown_field": "unknown field", "wrong_type": "wrong type", "number_as_text": "number sent as text",
     "wrong_value": "wrong value", "too_few_calls": "too few calls", "extra_call": "extra call",
-    "call_not_needed": "call not needed", "result_not_used": "tool result not used", "server_error": "no answer"}
+    "call_not_needed": "call not needed", "result_not_used": "tool result not used", "server_error": "no answer",
+    "filtered": "stopped by a filter", "no_finish_reason": "no finish reason", "repeated_field": "a field is there twice",
+    "repeated_id": "one id for two calls", "failed_reply": "error in the reply", "refused": "refused to answer",
+    "incomplete": "answer not complete", "lost_call": "the call is missing"}
 # The same with the name of the field or a number.
 DETAILS = {"missing_field": "%s is missing", "unknown_field": "unknown field: %s", "wrong_type": "wrong type: %s",
-           "wrong_value": "wrong %s", "too_few_calls": "only %s calls", "server_error": "no answer, HTTP %s"}
+           "wrong_value": "wrong %s", "too_few_calls": "only %s calls", "server_error": "no answer, HTTP %s",
+           "repeated_field": "%s is there twice", "extra_call": "extra call in the %s"}
+# How an answer can end. Only the normal ends can be right. Another finish reason than these gives no result.
+CALLED = ("tool_calls", "function_call")
+NORMAL = ("stop", *CALLED)
+ENDS = {"length": "cut_off", "max_tokens": "cut_off", "content_filter": "filtered", None: "no_finish_reason"}
+COMPLETE = ("none", "200", "completed", "succeeded", "success", "ok")  # the status of a whole reply, as in the text screen
+# A thinking block in a form that signs.py does not have.
+THINKING = re.compile(r"(?s)\s*<thinking>.*?(?:</thinking>|\Z)")
 # A call that the server left in the text: a marker of a chat format, or JSON with a name and arguments.
 MARKS = re.compile(r"<\|?/?tool_?calls?|<function[=_]|<\|python_tag\|>|\[TOOL_CALLS\]|functools\[|<\uff5ctool|to=functions\.", re.I)
 JSON_CALL = re.compile(r"(?s)(?=.*\"(?:name|function)\"\s*:)(?=.*\"(?:arguments|parameters)\"\s*:)")
@@ -122,16 +133,36 @@ def calls_of(message):
     return [(f.get("name"), f.get("arguments")) if isinstance(f, dict) else (None, None) for f in found]
 
 
+def old_call(message):
+    """The call in function_call, the field before tool_calls, or None. Some servers send this field empty."""
+    call = message.get("function_call")
+    return call if isinstance(call, dict) and any(call.values()) else None
+
+
+class Twice(ValueError):
+    """A key that one JSON object has twice. Which of the two values counts is up to the reader."""
+
+
+def once(pairs):
+    names = [name for name, _ in pairs]
+    for place, name in enumerate(names):
+        if name in names[:place]:
+            raise Twice(name)
+    return dict(pairs)
+
+
 def arguments_of(value):
-    """The arguments as an object, or None. The API has a JSON text there, but some servers send the object itself."""
+    """(object, None) or (None, problem). The API has a JSON text there, but some servers send the object itself."""
     if value is None or isinstance(value, str) and not value.strip():
-        return {}
+        return {}, None
     if isinstance(value, str):
         try:
-            value = json.loads(value)
+            value = json.loads(value, object_pairs_hook=once)
+        except Twice as exc:
+            return None, ("repeated_field", str(exc))
         except (ValueError, RecursionError):
-            return None
-    return value if isinstance(value, dict) else None
+            value = None
+    return (value, None) if isinstance(value, dict) else (None, ("broken_json", None))
 
 
 def compare(expected, got, schema, field=None):
@@ -171,9 +202,9 @@ def wrong_call(expected, got, task):
     name, arguments = got
     if name != expected["name"]:
         return "wrong_function", None
-    arguments = arguments_of(arguments)
-    if arguments is None:
-        return "broken_json", None
+    arguments, problem = arguments_of(arguments)
+    if problem:
+        return problem
     schema = next(t["function"].get("parameters") for t in task["tools"] if t["function"]["name"] == name)
     return compare(expected["arguments"], arguments, schema)
 
@@ -183,9 +214,86 @@ def is_call_text(text, task):
     return bool(MARKS.search(text) or JSON_CALL.match(text) or re.search(r"(?<!\w)(?:%s)(?:\((?!\))|\s*\{)" % names, text))
 
 
+def calls_in_text(text):
+    """The name and the arguments of each call in the text that is written as JSON."""
+    found, decoder = [], json.JSONDecoder()
+    for start in re.finditer(r"\{", text):
+        with contextlib.suppress(ValueError, RecursionError):
+            call = decoder.raw_decode(text, start.start())[0]
+            name = call.get("name", call.get("function"))
+            if isinstance(name, str) and ("arguments" in call or "parameters" in call):
+                found.append((name, call.get("arguments", call.get("parameters"))))
+    return found
+
+
+def more_in_text(text, task, known):
+    """True if the text has a call that is not one of the known calls. Some servers leave a copy of a call in the text."""
+    names, mark = [name for name, _ in known], MARKS.search(text)
+    others = [re.escape(t["function"]["name"]) for t in task["tools"] if t["function"]["name"] not in names]
+    return any((name, arguments_of(given)[0]) not in known for name, given in calls_in_text(text)) or bool(
+        mark and others and re.search(r"(?<!\w)(?:%s)(?!\w)" % "|".join(others), text[mark.start():]))
+
+
+# A minus after a letter, a digit or a unit is a hyphen or a range, as in 20-23, Dec-23 or 2026-12-23. Thai, Chinese and
+# Japanese have no space before a number, so a minus after their letters is a minus. \u5ea6 is their word for degrees.
+UNITS = r"%\u00b0\u2103\u2109\u5ea6)\]"
+SIGN = r"(?<![^\W_\u0e00-\u0eff\u3040-\u9fff])(?<![\d%s-])-(?=\d)" % UNITS
+DASH = r"[\u2010-\u2013\u2212\u207b\ufe63\uff0d](?=\d)"  # other characters for a hyphen or a minus
+SPACED = r"(?<![\d%s] )(?<!\u00b0[cf] )\u2212 (?=\d)" % UNITS  # a real minus and a space, but not the range 20 \u2212 23
+
+
+def signed(text):
+    """The text with \u2212 for the minus of a number, and - for a hyphen before a digit."""
+    return re.sub(SIGN, "\u2212", re.sub(DASH, "-", re.sub(SPACED, "-", plain(text))))
+
+
 def holds(text, wanted):
-    """True if the text has these words. A number must not be a part of another number."""
-    return bool(re.search(r"(?<!\d)(?<!\d[.,])%s(?:\.0+)?(?![.,]?\d)" % re.escape(plain(wanted)), plain(text)))
+    """True if the text has these words. A number must not be a part of another number, and -23 is not 23."""
+    text, wanted = signed(text), signed(wanted)
+    before = "" if wanted[0] == "\u2212" else r"(?<!\d)(?<!\d[.,])" + (r"(?<!\u2212)" if wanted[0].isdigit() else "")
+    return bool(re.search(r"%s%s(?:\.0+)?(?![.,]?\d)" % (before, re.escape(wanted)), text))
+
+
+def assign(fits):
+    """Give each expected call a call of its own, so that the order does not count. "fits" has a row for each expected call.
+
+    Returns ({number of the call: number of the expected call}, numbers of the expected calls without one).
+    """
+    taken = {}
+
+    def find(expected, tried):
+        for got, right in enumerate(fits[expected]):
+            if right and got not in tried:
+                tried.add(got)
+                if got not in taken or find(taken[got], tried):  # the other expected call can take another one
+                    taken[got] = expected
+                    return True
+        return False
+
+    return taken, [expected for expected in range(len(fits)) if not find(expected, set())]
+
+
+def answer_of(text):
+    """The text after the thinking blocks at its start. A block without an end has no answer after it."""
+    first = True
+    while True:
+        other, block = THINKING.match(text), signs.thinking(text)
+        if not other and (not block or block[0] == signs.NO_START and not first):
+            return text
+        text, first = text[other.end() if other else block[1] or len(text):], False
+
+
+def ending(reply):
+    """Why the reply cannot be right even if its answer is, or None."""
+    choice = reply["choices"][0]
+    parts = (reply, choice, choice["message"])
+    if any(part.get("error") for part in parts):
+        return "failed_reply"
+    if any(part.get("refusal") for part in parts):
+        return "refused"
+    if reply.get("incomplete_details") or str(reply.get("status")).lower() not in COMPLETE:
+        return "incomplete"
+    return ENDS.get(choice.get("finish_reason"))
 
 
 def judge(task, reply):
@@ -194,36 +302,60 @@ def judge(task, reply):
         return "server_error", None
     choice = reply["choices"][0]
     message, wanted = choice["message"], task["expect"]
-    calls, text, cut = calls_of(message), text_of(message.get("content")), choice.get("finish_reason") in ("length", "max_tokens")
-    block = signs.thinking(text)
-    text = text[block[1] or len(text):] if block else text  # a block without an end has no answer after it
-    if calls and not wanted.get("calls"):
+    calls, old, text, ended = calls_of(message), old_call(message), answer_of(text_of(message.get("content"))), ending(reply)
+    if (message.get("tool_calls") or old) and not wanted.get("calls"):
         return "call_not_needed", None
     if not calls:
         if is_call_text(text, task):
             return "call_as_text", None
-        if cut:
-            return "cut_off", None
+        if ended:
+            return ended, None
         if wanted.get("calls"):
             return "no_call", None
+        if choice.get("finish_reason") in CALLED:  # the server saw a call and did not send it
+            return "lost_call", None
         if not text.strip():
             return "no_text", None
         return None if "calls" in wanted or holds(text, wanted["text"]) else ("result_not_used", None)
-    left = list(calls)
-    missed = []
-    for expected in wanted["calls"]:  # the order of two calls does not count
-        right = next((got for got in left if not wrong_call(expected, got, task)), None)
-        if right:
-            left.remove(right)
-        else:
-            missed.append(expected)
+    taken, missed = assign([[not wrong_call(expected, got, task) for got in calls] for expected in wanted["calls"]])
+    left = [got for number, got in enumerate(calls) if number not in taken]
     if missed and left:
-        got = next((g for g in left if g[0] == missed[0]["name"]), left[0])
-        problem = wrong_call(missed[0], got, task)
-        return ("cut_off", None) if cut and problem[0] == "broken_json" else problem
+        expected = wanted["calls"][missed[0]]
+        problem = wrong_call(expected, next((g for g in left if g[0] == expected["name"]), left[0]), task)
+        return (ended, None) if ended and problem[0] == "broken_json" else problem
     if missed:
         return "too_few_calls", "%d of %d" % (len(calls), len(wanted["calls"]))
-    return ("extra_call", None) if left else None
+    known = [(name, arguments_of(given)[0]) for name, given in calls]
+    if left or old and (old.get("name"), arguments_of(old.get("arguments"))[0]) not in known:  # the same call in both fields is fine
+        return "extra_call", None
+    if more_in_text(text, task, known):
+        return "extra_call", "text"
+    if ended:
+        return ended, None
+    ids = [call["id"] for call in message["tool_calls"] if call.get("id")]  # an agent finds the result of a call by its id
+    return ("repeated_id", None) if any(name in ids[:place] for place, name in enumerate(ids)) else None
+
+
+def same_model(reply, place, seen):
+    """(model name, system fingerprint) in the replies so far, None before the first. No result can come from two models or
+    servers, or from an end that is not known here.
+    """
+    if reply is None:
+        return seen
+    finish = reply["choices"][0].get("finish_reason")
+    new, build = str(reply.get("model") or ""), reply.get("system_fingerprint") or None
+    name, first = seen or (new, build)
+    if name and new and new != name:
+        words = "the replies name more than one model: %s, then %s at %s. One result must be about one model."
+        raise Stop(words % (*(outcome.names([n], private=True) for n in (name, new)), place),
+                   new=words % (ascii(name), ascii(new), place))
+    if build != first:
+        raise Stop("the system fingerprint in the replies changed from %s to %s at %s. One result must be about one server."
+                   % (ascii(first)[:60], ascii(build)[:60], place))
+    if finish not in (*NORMAL, *ENDS):
+        raise Stop("the reply to %s has the finish reason %s, which this command does not know. So nothing shows that the answer "
+                   "is complete." % (place, ascii(finish)[:60]))
+    return name or new, first
 
 
 # ---------------------------------------------------------------- the requests
@@ -278,26 +410,31 @@ def ask(server, payload, place, first):
 
 
 def ask_all(server, args, tasks):
-    """One row for each question, with the request and the reply."""
-    rows, answered, spoke = [], False, time.monotonic()
+    """One row for each question, with the request and the reply, and the model name in the replies."""
+    rows, answered, seen, spoke = [], False, None, time.monotonic()
     for number, task in enumerate(tasks, 1):
         if time.monotonic() - spoke >= endpoint.PROGRESS:
             spoke = time.monotonic()
             note("quantcheck tools: %d of %d answers" % (number - 1, len(tasks)))
         payload = {"model": args.model, "messages": task["messages"], "tools": task["tools"], "temperature": 0, "seed": SEED,
                    "max_tokens": MAX_TOKENS, "stream": False}
-        reply, status = ask(server, payload, "question %d of %d" % (number, len(tasks)), not answered)
+        place = "question %d of %d" % (number, len(tasks))
+        reply, status = ask(server, payload, place, not answered)
         answered = answered or reply is not None
+        seen = same_model(reply, place, seen)
         if not answered and number >= min(GIVE_UP, len(tasks)):
             raise Stop("the server answered none of the first %d questions (HTTP %d). Its log can say why." % (number, status))
         problem, field = judge(task, reply) or (None, None)
         rows.append({"id": task["id"], "right": problem is None, "problem": problem, "detail": status or field,
                      "request": payload, "reply": reply})
-    return rows
+    return rows, seen[0]
 
 
 def read_baseline(path, questions):
-    """Which questions were right in an earlier run. Its replies are checked again, so both runs have the same checks."""
+    """An earlier run: which questions were right, its replies, the model name it asked for and the one in its replies.
+
+    The replies are checked again, so both runs have the same checks.
+    """
     data, raw = {}, card.read(path, "--baseline")
     with contextlib.suppress(card.Refused):
         data = card.parse(card.decode(raw, "--baseline"))
@@ -310,12 +447,29 @@ def read_baseline(path, questions):
         rows = data["rows"]
         if [row["id"] for row in rows] != [task["id"] for task in questions.tasks]:
             raise ValueError
+        seen = None
+        for number, row in enumerate(rows, 1):
+            seen = same_model(row["reply"], "question %d" % number, seen)
         right = [judge(task, row["reply"]) is None for task, row in zip(questions.tasks, rows)]
+    except Stop as exc:
+        raise Stop("--baseline: %s Ask the old build again." % exc) from None
     except (KeyError, IndexError, TypeError, AttributeError, ValueError):
         raise Stop("--baseline: this file is not complete. Ask the old build again.") from None
     if not any(right):
         raise Stop("--baseline: no tool call was right there, so there is nothing to compare with.")
-    return right
+    return types.SimpleNamespace(right=right, replies=[row["reply"] for row in rows], asked=data.get("model_requested"), name=seen[0])
+
+
+def check_compared(rows, name, asked, old):
+    """Stop if the replies show that nothing new was compared with the baseline."""
+    replies = [row["reply"] for row in rows]
+    if replies == old.replies and len({str(reply.get("id")) for reply in replies if reply}) > 1:  # the rule of outcome.replayed()
+        raise Stop("%s. With --baseline this run would test nothing. Ask again without the cache or the proxy." % outcome.COPIED)
+    if name and name == old.name and old.asked and old.asked != asked:
+        words = ("the baseline asked for model %s and this run for %s, but the replies of both name %s. So nothing shows that two "
+                 "builds were compared. If the build behind this name was replaced, ask for the same --model in both runs.")
+        names = old.asked, asked, name
+        raise Stop(words % tuple(outcome.names([n], private=True) for n in names), new=words % tuple(map(ascii, names)))
 
 
 # ---------------------------------------------------------------- the screen
@@ -325,9 +479,9 @@ def did(reply):
     if reply is None:
         return "(no answer)"
     message = reply["choices"][0]["message"]
-    calls = []
-    for name, given in calls_of(message):
-        fields = arguments_of(given)
+    calls, old = [], old_call(message)
+    for name, given in calls_of(message) + ([("function_call %s" % old.get("name"), old.get("arguments"))] if old else []):
+        fields, _ = arguments_of(given)
         calls.append("%s %s" % (name, given) if fields is None else
                      "%s(%s)" % (name, ", ".join("%s=%s" % (key, json.dumps(value)) for key, value in fields.items())))
     return ", ".join(calls) or text_of(message.get("content")).strip() or "(no text)"
@@ -401,10 +555,14 @@ def hints(questions, rows):
     return lines
 
 
-def screen(questions, rows, target, before, args, path):
+def screen(questions, rows, target, before, args, path, name):
     wrong = [row for row in rows if not row["right"]]
     new = [row for row, right in zip(rows, before or []) if right and not row["right"]]
     lines, old = [headline(target, before, args)], len(wrong) - len(new)
+    if name and name != args.model:
+        lines += short.wrapped("Asked for model %s, the replies name %s." % (ascii(args.model), ascii(name)))
+    if name and target["replies_without_model"]:
+        lines.append("%d of %d replies name no model." % (target["replies_without_model"], len(rows)))
     if wrong:
         lines += ["", *(whole_answers(questions, wrong) if args.show_answers else table(questions, new or wrong, bool(new)))]
         lines += ["  %d %s wrong in the baseline too." % (old, "was" if old == 1 else "were")] if before and old else []
@@ -464,15 +622,17 @@ def check(args, root, installed):
     begun, questions = endpoint.now(), Questions(args.tasks)
     outcome.check_minimum(args.min_passed, questions)
     outcome.new_files({"--junit": args.junit, "--json": args.json}, root, installed, (), args.out_dir, (FILE,))
-    before = read_baseline(args.baseline, questions) if args.baseline is not None else None
+    old = read_baseline(args.baseline, questions) if args.baseline is not None else None
+    before = old and old.right
     if args.out_dir and os.path.lexists(os.path.join(args.out_dir, FILE)):
         raise Stop("--out-dir already holds a run. Give a new folder.")
     name = datetime.datetime.now(datetime.timezone.utc).strftime("quantcheck-tools-%Y%m%dT%H%M%SZ")
     free = (n for n in (name, *("%s-%d" % (name, i) for i in range(2, 100))) if not os.path.lexists(n))  # runs in one second
     place = types.SimpleNamespace(out_dir=args.out_dir or next(free))
     quick.make_folder(place, root, installed, look=True)
-    target = {"label": outcome.shown(args.model) or card.NO_NAME, "state": "no_answer", "reason": "", "tasks": None, "passed": None,
-              "newly_failed": None, "result": None, "gates_failed": [], "failures": []}
+    label = outcome.shown(args.model) or card.NO_NAME
+    target = {"label": label, "requested_model": label, "model": None, "replies_without_model": None, "state": "no_answer",
+              "reason": "", "tasks": None, "passed": None, "newly_failed": None, "result": None, "gates_failed": [], "failures": []}
 
     def finish(code):
         outcome.write_results(outcome.results(args, "tools", questions, args.min_passed, outcome.STORED if before else None,
@@ -484,14 +644,15 @@ def check(args, root, installed):
         server = connect(args, root)
         folder, made = quick.make_folder(place, root, installed)
         note("quantcheck tools: " + short.asking(target["label"], questions) + "\n")
-        rows = ask_all(server, args, questions.tasks)
+        rows, name = ask_all(server, args, questions.tasks)
+        if old:
+            check_compared(rows, name, args.model, old)
         passed = sum(row["right"] for row in rows)
-        names = sorted({str(row["reply"]["model"]) for row in rows if row["reply"] and row["reply"].get("model")})
         path = Path(folder, FILE)
         outcome.write(path, quick.as_json({
             "schema": SCHEMA, "notice": NOTICE, "quantcheck": __version__, "started_utc": begun, "finished_utc": endpoint.now(),
-            "url": server.url, "model_requested": args.model, "models_reported": names, "tasks_sha256": questions.sha256,
-            "questions": len(rows), "right": passed, "rows": rows}))
+            "url": server.url, "model_requested": args.model, "models_reported": [name] if name else [],
+            "tasks_sha256": questions.sha256, "questions": len(rows), "right": passed, "rows": rows}))
     except (Stop, endpoint.EndpointError, card.Refused) as exc:
         target["reason"] = outcome.plain(our_words(str(exc)))
         note("quantcheck tools: no result. " + our_words(getattr(exc, "new", None) or str(exc)))
@@ -505,9 +666,11 @@ def check(args, root, installed):
     new = sum(f["newly_failed"] for f in failures) if before else None
     gates = ["below_minimum"] if args.min_passed is not None and passed < args.min_passed else []
     gates += ["new_failure"] if new else []
-    target.update(state="answered", tasks=len(rows), passed=passed, newly_failed=new, gates_failed=gates, failures=failures,
+    target.update(model=outcome.names([name], private=True) if name else None, state="answered", tasks=len(rows), passed=passed,
+                  replies_without_model=sum(bool(row["reply"]) and not row["reply"].get("model") for row in rows),
+                  newly_failed=new, gates_failed=gates, failures=failures,
                   result="flagged" if gates else "measured" if args.min_passed is None and not before else "within_limits")
-    print("\n".join(screen(questions, rows, target, before, args, path.as_posix())))
+    print("\n".join(screen(questions, rows, target, before, args, path.as_posix(), name)))
     sys.stdout.flush()
     return finish(int(bool(gates)))
 

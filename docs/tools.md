@@ -67,8 +67,8 @@ Write one task per line and add `--tasks FILE`:
 ```
 
 - `"calls": []` means that no tool should be called.
-- `{"text": "23"}` in `expect` means that the answer must contain this text.
-- Capital letters and extra spaces do not matter, except in an `enum`. The order of a list does.
+- `{"text": "23"}` in `expect` means that the answer must contain this text. -23 is another number.
+- Capital letters and extra spaces do not matter, except in an `enum`. The order of a list does, the order of calls does not.
 - A field of the tool that `expect` does not name is not checked.
 
 The screen then shows only the ids of your tasks.
@@ -80,6 +80,8 @@ The screen then shows only the ids of your tasks.
 | 0 | done |
 | 1 | below `--min-passed`, or worse than the baseline |
 | 2 | no result. The last line says why |
+
+A right answer counts only if it is complete: not cut off, refused or filtered, without an error. There is no result if the replies name two models or system fingerprints, have an unknown finish reason, or are those of the baseline from a cache. With `--baseline`, another `--model` needs another model in the replies. The screen shows an alias.
 
 For another server, add `--base-url URL`, and `--key-env NAME` if it needs a key. For CI, add `--json FILE` or `--junit FILE`. The file `tools.private.json` holds all questions and answers.
 

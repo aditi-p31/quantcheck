@@ -1,4 +1,6 @@
 """quantcheck tools against stand-in servers on this machine. No model, no download, no other address."""
+import copy
+import itertools
 import json
 from pathlib import Path
 import re
@@ -49,7 +51,16 @@ def only(name, *calls, content=None, finish="tool_calls"):
 
 WRONG = {"timer": sent([("set_timer", {"minutes": "5"})]), "heating": sent([("set_heating", '{"degrees": 21.5, "mode": "eco"')]),
          "light-off": {"content": "The light is off now."}}
+READ = ("read_file", {"name": "notes.txt"})
+DELETE = {"name": "delete_file", "arguments": '{"name": "notes.txt"}'}
+OLD_CALL = {"content": "23", "function_call": {"name": "get_weather", "arguments": '{"city": "Oslo"}'}}
 IN_TEXT = ("weather", "time", "read-file", "shopping", "contact", "two-cities")
+
+
+def one_id(message):
+    for call in message["tool_calls"]:
+        call["id"] = "c0"
+    return message
 
 
 def bad_build(task, _):
@@ -66,18 +77,52 @@ def new_build(task, _):
 
 
 class ToolServer(PackServer):
-    """"refuse" is (HTTP status, message) for every question, or for the tasks in "for_ids"."""
+    """"refuse" is (HTTP status, message) for every question, or for the tasks in "for_ids".
 
-    def __init__(self, models, refuse=None, for_ids=None, **more):
+    "change" gets the id of the task and the whole reply, and can change the reply.
+    """
+
+    def __init__(self, models, refuse=None, for_ids=None, change=None, **more):
         super().__init__(models, **more)
         self.tasks = {task["messages"][-1]["content"]: (task, None) for task in TASKS.values()}
-        self.refuse, self.for_ids = refuse, for_ids or list(TASKS)
+        self.refuse, self.for_ids, self.change = refuse, for_ids or list(TASKS), change
 
     def answer(self, request, body):
         if body and self.refuse and self.tasks[body["messages"][-1]["content"]][0]["id"] in self.for_ids:
             self.bodies.append(body)
             return request.reply(self.refuse[0], {"error": {"message": self.refuse[1]}})
+        if body and self.change:
+            name, send = self.tasks[body["messages"][-1]["content"]][0]["id"], request.reply
+
+            def reply(code, data=None):
+                self.change(name, data)
+                send(code, data)
+            request.reply = reply
         return super().answer(request, body)
+
+
+def model_name(name, *ids):
+    """The replies to these tasks, or to all of them, name this model."""
+    return lambda task, reply: reply.update(model=name) if not ids or task in ids else None
+
+
+def with_fields(place, *ids, **fields):
+    """The replies to these tasks have these fields too, in the reply itself, its "choice" or its "message"."""
+    def change(task, reply):
+        choice = reply["choices"][0]
+        if task in ids:
+            {"reply": reply, "choice": choice, "message": choice["message"]}[place].update(fields)
+    return change
+
+
+def numbered(task, reply):
+    """Each reply has an id of its own, but a second run gets the same ones, as from a cache."""
+    reply.update(id="chatcmpl-" + task, created=1)
+
+
+def ends(finish, *ids):
+    """These replies are right and have this finish reason."""
+    return lambda task, reply: reply["choices"][0].update(finish_reason=finish) if task in ids else None
 
 
 class ToolCase(QuickCase):
@@ -100,7 +145,8 @@ class QuestionTests(unittest.TestCase):
     def test_the_bundled_file(self):
         self.assertEqual(len(TASKS), 14)
         for task in TASKS.values():
-            self.assertIsNone(tools.judge(task, {"choices": [{"message": good(task)[0]}]}), task["id"])
+            message, finish = good(task)
+            self.assertIsNone(tools.judge(task, {"choices": [{"message": message, "finish_reason": finish}]}), task["id"])
             for tool in task["tools"]:
                 self.assertEqual(set(tool["function"]["parameters"]["required"]), set(tool["function"]["parameters"]["properties"]))
         self.assertGreaterEqual({len(task["tools"]) for task in TASKS.values()}, {1, 2, 4})
@@ -121,7 +167,12 @@ class QuestionTests(unittest.TestCase):
                 ("hello", {"content": "Hello! I can use get_weather if you name a city.", "tool_calls": []}),
                 ("hello", {"content": "<think>No tool, not get_weather({\"city\": 1}).</think>Hello!", "tool_calls": None}),
                 ("use-number", {"content": "It is **23.0\u00b0C** in Oslo."}), ("use-number", {"content": [{"type": "text", "text": "23"}]}),
-                ("use-title", {"content": "\"THE SILVER\nKITE\""})):
+                ("use-title", {"content": "\"THE SILVER\nKITE\""}),
+                ("weather", dict(good(TASKS["weather"])[0], function_call=None)),
+                ("read-file", dict(sent([READ]), function_call=dict(DELETE, name="read_file"))),
+                ("read-file", sent([READ], '<tool_call>{"name": "read_file", "arguments": {"name": "notes.txt"}}</tool_call>')),
+                ("read-file", sent([READ], "I use read_file(name) and not delete_file. {\"name\": \"notes.txt\"}</tool_call>")),
+                ("hello", {"content": "Hello!", "function_call": {"name": "", "arguments": ""}})):
             with self.subTest(name=name, message=message):
                 self.assertIsNone(self.judge(name, message))
 
@@ -129,6 +180,7 @@ class QuestionTests(unittest.TestCase):
         reply = {"choices": [{"message": WRONG["heating"]}]}
         self.assertEqual(tools.did(reply), 'set_heating {"degrees": 21.5, "mode": "eco"')
         self.assertEqual(tools.did({"choices": [{"message": good(TASKS["light-off"])[0]}]}), 'set_light(room="kitchen", on=false)')
+        self.assertEqual(tools.did({"choices": [{"message": OLD_CALL}]}), 'function_call get_weather(city="Oslo")')
         self.assertEqual(tools.problem_words({"problem": "wrong_value", "detail": "city"}), "wrong city")
         self.assertLessEqual(set(tools.DETAILS), set(tools.PROBLEMS))
         self.assertLessEqual(max(map(len, tools.PROBLEMS.values())), tools.PROBLEM)
@@ -164,9 +216,77 @@ class QuestionTests(unittest.TestCase):
                 ("two-cities", sent([("get_weather", {"city": "Paris"})]), "stop", "too_few_calls"),
                 ("two-cities", sent([("get_weather", {"city": "Paris"}), ("get_weather", {"city": "Oslo"})]), "stop", "wrong_value"),
                 ("use-number", {"content": "It is 230 degrees, or 23.5."}, "stop", "result_not_used"),
-                ("next-step", sent([("find_customer", {"name": "Ana Silva"})]), "stop", "wrong_function")):
+                ("next-step", sent([("find_customer", {"name": "Ana Silva"})]), "stop", "wrong_function"),
+                ("weather", sent([("get_weather", '{"city": "Paris", "city": "Oslo"}')]), "stop", "repeated_field"),
+                ("contact", sent([("add_contact", '{"name": "Ana Silva", "address": {"city": "Porto", "city": "Lisbon", '
+                                                  '"country": "Portugal"}}')]), "stop", "repeated_field"),
+                ("two-cities", one_id(good(TASKS["two-cities"])[0]), "tool_calls", "repeated_id"),
+                ("hello", OLD_CALL, "function_call", "call_not_needed"), ("use-number", OLD_CALL, "stop", "call_not_needed"),
+                ("hello", {"content": "Hello!", "tool_calls": sent([("get_weather", {})])["tool_calls"][0]}, "stop", "call_not_needed"),
+                ("read-file", dict(sent([READ]), function_call=DELETE), "tool_calls", "extra_call"),
+                ("read-file", sent([READ], "<tool_call>%s</tool_call>" % json.dumps(DELETE)), "tool_calls", "extra_call"),
+                ("read-file", sent([READ], json.dumps({"type": "function", "function": DELETE})), "tool_calls", "extra_call"),
+                ("read-file", sent([READ], "<function=delete_file><parameter=name>notes.txt"), "tool_calls", "extra_call"),
+                ("read-file", sent([READ], '{"name": "read_file", "arguments": {"name": "all.txt"}}'), "tool_calls", "extra_call"),
+                ("hello", {"content": "Hello!", "tool_calls": []}, "tool_calls", "lost_call"),
+                ("use-number", {"content": "23", "refusal": "I cannot help."}, "stop", "refused"),
+                ("weather", OLD_CALL, "function_call", "no_call")):
             with self.subTest(name=name, message=message):
                 self.assertEqual(self.judge(name, message, finish)[0], problem)
+
+    def test_a_right_answer_that_did_not_end_normally(self):
+        for name in ("weather", "two-cities", "hello", "use-number"):
+            for finish, problem in (("length", "cut_off"), ("max_tokens", "cut_off"), ("content_filter", "filtered"),
+                                    (None, "no_finish_reason"), ("stop", None), ("tool_calls", None), ("function_call", None)):
+                with self.subTest(name=name, finish=finish):
+                    if name in ("hello", "use-number") and finish in ("tool_calls", "function_call"):
+                        problem = "lost_call"  # there is no call in this reply
+                    self.assertEqual(self.judge(name, good(TASKS[name])[0], finish), problem and (problem, None))
+
+    def test_the_sign_of_a_number(self):
+        for wanted, right, wrong in (
+                ("23", ("It is +23 \u00b0C.", "between 20-23 degrees", "20\u201323", "20\u00b0C-23\u00b0C", "20%-23%", "20 - 23", "Read on 2026-12-23.",
+                        "Dec-23", "It is warm--23 degrees.", "- 23 degrees", "Not -23 but 23.", "20\u201123", "Dec\u201023", "20 \u2212 23",
+                        "20 \u00b0C \u2212 23 \u00b0C", "20\u2103-23\u2103", "20\u5ea6-23\u5ea6", "\u73fe\u572823\u2103", "\u05db-23",
+                        "\u0e52\u0e50-23"),
+                 ("-23", "It is -23 \u00b0C.", "It is \u221223 \u00b0C.", "It is \u201323 \u00b0C.", "**-23**", "(-23)", "Oslo:-23.0", "-23.5 or 230",
+                  "It is \u201123.", "It is \u201023.", "It is \u207b23.", "It is \u2212 23.", "It is \u2212\u202f23.", "_-23 \u00b0C_",
+                  "\u5965\u65af\u9646\u73b0\u5728\u662f-23\u2103\u3002", "\u30aa\u30b9\u30ed\u306f\u73fe\u5728\uff0d23\u2103\u3067\u3059")),
+                ("-5", ("-5", "It is \u22125 \u00b0C.", "**-5.0**", "10,-5", "from -9 to -5", "It is \u20115.", "It is \u2212 5.", "_-5_",
+                        "\u6c14\u6e29\u662f-5\u2103\u3002", "\u6c17\u6e29\u306f-5\u2103\u3067\u3059", "\u0e04\u0e37\u0e2d-5"),
+                 ("5", "0-5", "-50", "-5.5", "2026-10-5", "T-5", "0\u5ea6-5\u5ea6", "0 \u2212 5")),
+                ("\u22125", ("It is -5.",), ("It is 5.",)), ("Silver Kite", ("It is called -Silver Kite-.",), ())):
+            task = dict(TASKS["use-number"], expect={"text": wanted})
+            for texts, problem in ((right, None), (wrong, ("result_not_used", None))):
+                for text in texts:
+                    with self.subTest(wanted=wanted, text=text):
+                        self.assertEqual(tools.judge(task, {"choices": [{"message": {"content": text}, "finish_reason": "stop"}]}), problem)
+
+    def test_a_number_in_the_thinking_is_no_answer(self):
+        for block in ("<think>23</think>", "<think>\n\n</think>\n\n<think>23</think>", "<think></think>[THINK]23[/THINK]",
+                      "<thinking>23</thinking>", "<think></think>\n<thinking>23</thinking>", "23</think>"):
+            for answer, problem in (("It is 30.", ("result_not_used", None)), ("", ("no_text", None)), ("It is 23.", None),
+                                    ("It is 23, not <think>30</think>.", None)):
+                with self.subTest(block=block, answer=answer):
+                    self.assertEqual(self.judge("use-number", {"content": block + answer}), problem)
+        for text in ("<think></think><think>23", "<thinking>23"):
+            self.assertEqual(self.judge("use-number", {"content": text}), ("no_text", None))
+        self.assertIsNone(self.judge("use-number", {"content": "<think></think>It is 23.</think>"}))
+
+    def test_the_order_of_calls_never_counts(self):
+        def judge(expected, got):
+            task = dict(TASKS["two-cities"], expect={"calls": [{"name": "get_weather", "arguments": a} for a in expected]})
+            return tools.judge(task, {"choices": [{"message": sent([("get_weather", g) for g in got]), "finish_reason": "stop"}]})
+
+        paris, rome, oslo = ({"city": city} for city in ("Paris", "Rome", "Oslo"))
+        for expected, got, problem in (([{}, paris], [paris, rome], None), ([{}, {}, paris], [paris, rome, oslo], None),
+                                       ([{}, paris, rome], [paris, rome, oslo], None), ([paris, paris], [paris, paris], None),
+                                       ([{}, paris], [oslo, rome], "wrong_value"), ([{}, paris], [paris], "too_few_calls"),
+                                       ([{}, paris], [paris, rome, oslo], "extra_call"), ([paris, paris], [paris, rome], "wrong_value")):
+            for one in itertools.permutations(expected):
+                for other in itertools.permutations(got):
+                    with self.subTest(expected=one, got=other):
+                        self.assertEqual((judge(one, other) or (None,))[0], problem)
 
 
 class RunTests(ToolCase):
@@ -228,6 +348,113 @@ class RunTests(ToolCase):
             Path("bad.json").write_text(json.dumps(dict(self.saved("old"), **change)))
             self.assertIn(words, self.run_tools(good, "--baseline", "bad.json", code=2, out_dir="d"))
             self.assertEqual(self.server.chats(), 0)
+
+    def test_replies_that_name_two_models(self):
+        err = self.run_tools(good, "--min-passed", 14, "--json", "r.json", code=2, change=model_name("/home/ana/other-model", "time"))
+        self.assertIn("quantcheck tools: no result. the replies name more than one model: 'my-model', then '/home/ana/other-model' at "
+                      "question 2 of 14.", err)
+        self.assertFalse(Path("out").exists())
+        data = json.loads(Path("r.json").read_text())
+        self.assertEqual((data["exit_code"], data["targets"][0]["state"], data["targets"][0]["model"]), (2, "no_answer", None))
+        self.assertIn("my-model, then other-model at question 2", data["targets"][0]["reason"])
+
+    def test_replies_from_two_servers(self):
+        ids = list(TASKS)
+        for number, build in enumerate(("b4000", None)):
+            def change(task, reply, build=build):
+                reply.update(system_fingerprint="b9000" if ids.index(task) < 7 else build)
+            err = self.run_tools(good, "--min-passed", 14, "--json", "%d.json" % number, code=2, change=change)
+            words = "the system fingerprint in the replies changed from 'b9000' to %s at question 8 of 14." % ascii(build)
+            self.assertIn(words, err)
+            self.assertIn(words, json.loads(Path("%d.json" % number).read_text())["targets"][0]["reason"])
+        self.run_tools(good, "--min-passed", 14, change=lambda task, reply: reply.update(system_fingerprint="b9000"))
+
+    def test_replies_without_a_model_name(self):
+        out = self.run_tools(good, "--min-passed", 14, "--json", "r.json", change=model_name(None, "time", "cats"))
+        self.assertIn("OK, at least 14 must be right.\n2 of 14 replies name no model.\n", out)
+        target = json.loads(Path("r.json").read_text())["targets"][0]
+        self.assertEqual((target["model"], target["replies_without_model"]), ("my-model", 2))
+        self.assertNotIn("name no model", self.run_tools(good, out_dir="b"))
+        self.assertNotIn("name no model", self.run_tools(good, out_dir="c", change=model_name(None)))
+
+    def test_a_right_answer_in_a_reply_that_failed(self):
+        for number, (place, fields, words) in enumerate((
+                ("reply", {"error": {"message": "upstream failed"}}, "error in the reply"), ("choice", {"error": {"code": 502}}, "error in the reply"),
+                ("message", {"refusal": "I cannot help."}, "refused to answer"), ("reply", {"status": "incomplete"}, "answer not complete"),
+                ("reply", {"incomplete_details": {"reason": "max_output_tokens"}}, "answer not complete"))):
+            for name in ("time", "use-number"):
+                out = self.run_tools(good, "--min-passed", 14, code=1, out_dir="%s%d" % (name, number), change=with_fields(place, name, **fields))
+                self.assertIn("13 of 14 tool calls were right. FLAGGED", out)
+                self.assertIn(words + "\n", out)
+        for number, (place, fields) in enumerate((("reply", {"error": None, "status": "completed", "incomplete_details": None}),
+                                                  ("message", {"refusal": None}), ("reply", {"status": 200}))):
+            self.run_tools(good, "--min-passed", 14, out_dir="ok%d" % number, change=with_fields(place, *TASKS, **fields))
+
+    def test_a_second_call_in_the_text(self):
+        out = self.run_tools(only("read-file", READ, content="<tool_call>%s</tool_call>" % json.dumps(DELETE)), "--min-passed", 14, "--json",
+                             "r.json", code=1)
+        self.assertIn('read_file(name="not...  extra call in the text\n', out)
+        self.assertEqual(json.loads(Path("r.json").read_text())["targets"][0]["failures"][0]["codes"], ["extra_call"])
+
+    def test_one_other_name_in_all_replies(self):
+        out = self.run_tools(good, "--min-passed", 14, "--json", "r.json", change=model_name("team/real-model"))
+        self.assertIn("OK, at least 14 must be right.\nAsked for model 'my-model', the replies name 'team/real-model'.\n", out)
+        target = json.loads(Path("r.json").read_text())["targets"][0]
+        self.assertEqual((target["requested_model"], target["model"]), ("my-model", "team/real-model"))
+        self.assertEqual(self.saved()["models_reported"], ["team/real-model"])
+        self.assertNotIn("Asked for", self.run_tools(good, "--json", "b.json", out_dir="b", change=model_name(None)))
+        self.assertIsNone(json.loads(Path("b.json").read_text())["targets"][0]["model"])
+
+    def test_right_calls_that_did_not_end_normally(self):
+        for number, (finish, words) in enumerate((("length", "cut off"), ("content_filter", "stopped by a filter"), (None, "no finish reason"))):
+            out = self.run_tools(good, "--min-passed", 14, code=1, out_dir=str(number), change=ends(finish, "time"))
+            self.assertIn("13 of 14 tool calls were right. FLAGGED", out)
+            self.assertIn('  What time is it in Tokyo?  get_time(city="Tokyo")  %s\n' % words, out)
+        self.assertIn("1 answer was cut off at 1024 tokens.", self.run_tools(good, out_dir="b", change=ends("length", "time")))
+        err = self.run_tools(good, "--min-passed", 14, code=2, out_dir="c", change=ends("abort", "time"))
+        self.assertIn("the reply to question 2 of 14 has the finish reason 'abort', which this command does not know.", err)
+        self.assertFalse(Path("c").exists())
+
+    def test_a_baseline_that_cannot_be_used(self):
+        self.run_tools(good, out_dir="old")
+        for change, words in ((model_name("other-model"), "--baseline: the replies name more than one model: my-model, then other-model at "
+                               "question 2."), (ends("abort", "time"), "--baseline: the reply to question 2 has the finish reason 'abort'"),
+                              (with_fields("reply", "time", system_fingerprint="b1"), "--baseline: the system fingerprint in the replies changed")):
+            data = copy.deepcopy(self.saved("old"))
+            change("time", data["rows"][1]["reply"])
+            Path("bad.json").write_text(json.dumps(data))
+            self.assertIn(words, self.run_tools(good, "--baseline", "bad.json", code=2, out_dir="b"))
+            self.assertEqual(self.server.chats(), 0)
+
+    def test_a_cache_that_sends_the_replies_of_the_baseline(self):
+        ask = ("--baseline", "old/" + tools.FILE)
+        self.run_tools(good, out_dir="old", change=numbered)
+        err = self.run_tools(good, *ask, "--json", "r.json", code=2, out_dir="a", change=numbered)
+        self.assertIn("no result. all answers are byte for byte those behind the baseline, with the same reply ids", err)
+        self.assertIn("With --baseline this run would test nothing.", json.loads(Path("r.json").read_text())["targets"][0]["reason"])
+        self.assertFalse(Path("a").exists())
+        again = itertools.count()
+        self.run_tools(good, *ask, out_dir="b", change=lambda task, reply: reply.update(id="new-%d" % next(again), created=1))
+        self.run_tools(only("time", content=""), *ask, code=1, out_dir="c", change=numbered)
+        self.run_tools(good, out_dir="old2")  # one id for all replies shows nothing
+        self.run_tools(good, "--baseline", "old2/" + tools.FILE, out_dir="d")
+
+    def test_a_baseline_from_the_same_model_under_another_name(self):
+        def run(model, out, name, *more):
+            server = self.serve({"old-build": good, "new-build": good}, change=model_name(name) if name else None)
+            return self.call("--base-url", server.url, "--model", model, "--out-dir", out, *more, command="tools")
+        self.assertEqual(run("old-build", "old", "/home/ana/old.gguf")[0], 0)
+        ask = ("--baseline", "old/" + tools.FILE, "--json")
+        code, _, err = run("new-build", "a", "/home/ana/old.gguf", *ask, "a.json")
+        self.assertEqual(code, 2)
+        self.assertIn("the baseline asked for model 'old-build' and this run for 'new-build', but the replies of both name "
+                      "'/home/ana/old.gguf'.", err)
+        reason = json.loads(Path("a.json").read_text())["targets"][0]["reason"]
+        self.assertIn("the replies of both name old.gguf.", reason)
+        self.assertNotIn("ana", reason)
+        self.assertEqual(run("old-build", "b", "/home/ana/old.gguf", *ask, "b.json")[0], 0)  # the file behind one name can be a new one
+        self.assertEqual(run("new-build", "c", "/home/ana/new.gguf", *ask, "c.json")[0], 0)
+        self.assertEqual(run("new-build", "d", None, *ask, "d.json")[0], 0)
 
     def test_own_tasks_show_only_their_ids(self):
         own = dict(TASKS["timer"], id="mine", expect={"calls": [{"name": "set_timer", "arguments": {"minutes": 7}}]})
@@ -317,7 +544,7 @@ class GuideTests(ToolCase):
 
     def test_the_guide_is_short(self):
         text = re.sub(r"(?ms)^```.*?^```", "", (ROOT / "docs/tools.md").read_text(encoding="utf-8"))
-        self.assertLessEqual(len(text.split()), 300)
+        self.assertLessEqual(len(text.split()), 360)
 
 
 if __name__ == "__main__":

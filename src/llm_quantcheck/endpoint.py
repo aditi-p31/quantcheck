@@ -981,9 +981,12 @@ class Run:
                 continue
             if self.added:  # the server changed while it answered. Another try would hide that
                 self.close_off({"server_changed": True})
+            if what == "model name":  # quick and sweep save this line, and a folder can name a person
+                old, new = file_name(old), file_name(new)
             raise EndpointError("the %s in the replies changed from %s to %s at %s. That answer was not saved. %s "
                                 "again with a new name for --save-answers." % (
-                                    what, ascii(old), ascii(new and new[:200]), place, "Start" if self.added else
+                                    what, ascii(old), "the same name in another folder" if new and old == new else
+                                    ascii(new and new[:200]), place, "Start" if self.added else
                                     "Go back to the server as it was, or start"), again=False, change=True)
 
     def add(self, row, place, read):

@@ -176,6 +176,24 @@ class RunTests(QuickCase):
         found = json.loads(Path("r.json").read_text(encoding="utf-8"))
         self.assertEqual((found["exit_code"], found["targets"][0]["state"]), (2, "no_answer"))
 
+    def test_the_folders_of_a_model_file_stay_out_of_the_result_files(self):
+        server = self.serve({"tiny": good})
+        answer = server.answer
+
+        def named(request, body):
+            send = request.reply
+            request.reply = lambda code, data=None: send(code, dict(data, model="/home/ana/m%d.gguf" % (server.chats() > 3)) if body else data)
+            return answer(request, body)
+        server.answer = named
+        self.assertEqual(self.call("--base-url", server.url, "--model", "tiny", "--out-dir", "out", "--json", "r.json", "--junit", "r.xml")[0], 2)
+        self.assertEqual(self.call("--target", "tiny=%s tiny" % server.url, "--out-dir", "s", "--json", "s.json", command="sweep")[0], 0)
+        server.server.seen.clear()
+        self.assertEqual(self.call("--target", "tiny=%s tiny" % server.url, "--out-dir", "t", "--json", "t.json", command="sweep")[0], 4)
+        for name in ("r.json", "r.xml", "t.json", "t/table.md", "t/table.csv", "t/index.json"):
+            text = Path(name).read_text(encoding="utf-8")
+            self.assertIn("m1.gguf", text, name)
+            self.assertNotIn("ana", text, name)
+
     def test_a_model_that_only_reasons_gets_a_hint(self):
         server = self.serve({"r:think": lambda task, answer: ("", "length"), "mute": lambda task, answer: ("", "stop")})
         code, out, _ = self.call("--base-url", server.url, "--model", "r:think", "--out-dir", "out")
