@@ -5,6 +5,7 @@ The script's stdout and exit code are kept. Hints from this file go to stderr.
 import contextlib
 import hashlib
 import io
+import json
 import os
 from pathlib import Path
 import sys
@@ -413,6 +414,20 @@ def fetch_models(root, name, args):
     return args, None
 
 
+def not_a_record(path):
+    """True for a file that --save did not write, such as an answers file. A pipe is not read, it gives its text once."""
+    if not os.path.isfile(path) or os.path.realpath(path).startswith("/dev/"):
+        return False
+    try:
+        with open(path, "rb") as file:
+            record = json.load(file)
+    except OSError:
+        return False
+    except (ValueError, RecursionError):  # more than one line, or no JSON
+        return True
+    return not (isinstance(record, dict) and "sha256" in record)
+
+
 def text_problems(args):
     """Name the "text" options whose files cannot work. The paths stay out of shared logs."""
     found = []
@@ -424,6 +439,10 @@ def text_problems(args):
                 found.append(option + ": file not found.")
             elif os.path.isdir(value):
                 found.append(option + ": this is a folder, not a file.")
+            elif option in ("--replay", "--baseline") and not_a_record(value):
+                found.append(option + ": this file is not a record. Give the file that an earlier run wrote with --save. "
+                             "To make one from saved answers, run quantcheck text --tasks TASKS --answers ANSWERS "
+                             "--save RECORD.")
     for option in ("--save", "--junit"):
         for value in option_values(args, option):
             parent = os.path.dirname(value) or "."

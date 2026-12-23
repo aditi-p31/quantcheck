@@ -16,10 +16,11 @@ import re
 import shlex
 import shutil
 import ssl
+import stat
 import sys
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urljoin, urlsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit
 import urllib.request
 
 from llm_quantcheck import __version__
@@ -257,9 +258,11 @@ class Hub:
                                "set HF_TOKEN to an access token that can read it"))
         return HubError("the Hub refused the request (HTTP %d)." % exc.code)
 
-    def json(self, url, spec):
-        """Return (data, address of the next page or None)."""
+    def json(self, url, spec, check=None):
+        """Return (data, address of the next page or None). check gets the address that the data came from."""
         with self.open(url, spec) as reply:
+            if check:
+                check(reply.geturl())
             try:
                 body = reply.read(JSON_LIMIT + 1)
                 if len(body) > JSON_LIMIT:
@@ -281,17 +284,29 @@ class Hub:
                     or not COMMIT.fullmatch(commit)):
                 raise HubError("the Hub gave no usable commit for %s." % spec.repository)
             if COMMIT.fullmatch(spec.revision.lower()) and spec.revision.lower() != commit:
-                raise HubError("the Hub answered the request for commit %s of %s with another commit, %s. Nothing was "
-                               "downloaded." % (spec.revision, spec.repository, commit))
+                raise self.other_commit(spec.revision, spec.repository, commit)
             self.revisions[key] = name, commit
         return self.revisions[key]
+
+    @staticmethod
+    def other_commit(wanted, repository, got):
+        return HubError("the Hub answered the request for commit %s of %s with another commit, %s. Nothing was "
+                        "downloaded." % (wanted, repository, got))
 
     def files(self, spec, repository, commit):
         """All GGUF files of one commit as {name: (size, sha256, HIDDEN or None)}."""
         if (repository, commit) not in self.listings:
             found, url = {}, "%s/api/models/%s/tree/%s?recursive=true" % (ENDPOINT, repository, commit)
+            wanted = urlsplit(url).path
+
+            def check(address):  # a redirect or the link to the next page can lead to another commit
+                path = unquote(urlsplit(address).path)
+                if path != wanted:
+                    other = path.rpartition("/")[2]
+                    raise self.other_commit(commit, repository, other if COMMIT.fullmatch(other) else ascii(other))
+
             for _ in range(1000):
-                rows, url = self.json(url, spec)
+                rows, url = self.json(url, spec, check)
                 if not isinstance(rows, list) or not all(
                         isinstance(row, dict) and isinstance(row.get("lfs"), (dict, type(None))) for row in rows):
                     raise HubError("the Hub sent a file list that cannot be read. Try again later.")
@@ -343,11 +358,19 @@ class Hub:
                 go_on = reply.status == 206
                 if go_on and not (reply.headers.get("Content-Range") or "").startswith("bytes %d-" % done):
                     raise HubError("the storage host sent the wrong part of %s." % item["file"])
+                length = reply.headers.get("Content-Length") or ""
+                if length.isdigit() and int(length) != size - (done if go_on else 0):  # such as a web page. Keep the part
+                    problem = "the storage host sent something else than the file."
+                    continue
+                stream = open_part(part, done if go_on else 0)
+                if stream is None:
+                    problem = "another program changed the .part file."
+                    continue
                 if done:
                     note("quantcheck hub: %s %s at byte %d of %d" % (
                         "continuing" if go_on else "the storage host cannot continue, so starting again with",
                         item["file"], done, size))
-                with open(part, "ab" if go_on else "wb") as stream:
+                with stream:
                     done = done if go_on else 0
                     while done < size:
                         try:
@@ -367,6 +390,23 @@ class Hub:
 def linked(path):
     """True if the content of this file also has another name, through a link of any kind."""
     return os.path.lexists(path) and (os.path.islink(path) or os.stat(path).st_nlink > 1)
+
+
+def open_part(path, done):
+    """Open a file of this tool to write from byte done on, without following a link. None if it is another file now."""
+    if not done:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path)
+        return open(path, "xb")
+    try:
+        file = os.open(path, os.O_WRONLY | os.O_APPEND | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return None
+    info = os.fstat(file)
+    if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size == done:
+        return open(file, "ab")
+    os.close(file)
+    return None
 
 
 def progress(done, size):
@@ -406,14 +446,17 @@ def write_facts(item):
     facts = {"schema": SCHEMA, "requested_revision": item["requested_revision"], "fetched_utc": item["fetched_utc"],
              **{k: item[k] for k in FACTS}}
     pending = item["path"] + ".json.part"
-    if linked(pending):
-        os.unlink(pending)
-    with open(pending, "w", encoding="utf-8", newline="\n") as stream:
-        stream.write(json.dumps(facts, indent=2, sort_keys=True) + "\n")
+    with open_part(pending, 0) as stream:
+        stream.write((json.dumps(facts, indent=2, sort_keys=True) + "\n").encode("utf-8"))
     os.replace(pending, item["path"] + ".json")
 
 
-def is_cached(item):
+def outside(cache, path):
+    """True if a link leads from this place in the cache to another folder."""
+    return not os.path.realpath(path).startswith(os.path.join(os.path.realpath(cache), ""))
+
+
+def is_cached(cache, item):
     """True if the final file is there and still has the right bytes. Hashed again on every use."""
     path = item["path"]
     if not os.path.isfile(path):
@@ -423,7 +466,7 @@ def is_cached(item):
     facts = read_facts(path)
     if facts and all(facts[k] == item[k] for k in FACTS):
         item["fetched_utc"] = facts["fetched_utc"]
-    else:  # an earlier run stopped before it wrote the facts
+    elif not outside(cache, path):  # an earlier run stopped before it wrote the facts
         write_facts(item)
     return True
 
@@ -454,7 +497,7 @@ def locate(hub, cache, spec):
     if len(names) > 1:
         note("quantcheck hub: %s is a split model. All %d parts are needed." % (spec.file, len(names)))
     found = from_cache(cache, spec, names)
-    if found and all(is_cached(item) for item in found):
+    if found and all(is_cached(cache, item) for item in found):
         return found, True
     repository, commit = hub.resolve(spec)
     if repository != spec.repository:
@@ -474,7 +517,7 @@ def locate(hub, cache, spec):
                           requested_revision=spec.revision, checked_against="hub",
                           path=cached_path(cache, repository, commit, name, folded[name.lower()] > 1),
                           fetched_utc=datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")))
-    return items, all([is_cached(item) for item in items])
+    return items, all([is_cached(cache, item) for item in items])
 
 
 @contextlib.contextmanager
@@ -571,12 +614,18 @@ def fetch(texts, max_size=MAX_SIZE, single=False, tell=None):
         if not all(ready for _, ready in located):
             with only_one(cache, tell):
                 # Another process may have added a file while this one waited.
-                missing = [[i for i in items if not is_cached(i)] for items, ready in located if not ready]
+                missing = [[i for i in items if not is_cached(cache, i)] for items, ready in located if not ready]
                 check_room(cache, [items for items in missing if items], max_size)
                 queue = [i for items in missing for i in items]
+                for item in queue:
+                    path = item["path"]
+                    if outside(cache, path) or (os.path.lexists(path) and not read_facts(path)):
+                        raise HubError("%s is in the way. It is not the wanted file, and nothing shows that this command put "
+                                       "it there, so it was not changed. Move it, or set QUANTCHECK_CACHE to another "
+                                       "folder." % path)
                 number, count = 0, len({i["path"] for i in queue})
                 for item in queue:
-                    if not is_cached(item):  # two inputs can name the same file
+                    if not is_cached(cache, item):  # two inputs can name the same file
                         number += 1
                         if tell:
                             tell("quantcheck hub: downloading %d of %d model files, %s"

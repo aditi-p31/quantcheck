@@ -233,6 +233,8 @@ class CheckoutTests(unittest.TestCase):
                 (["--tasks", tasks, "--replay", work / "private"], ["--replay: file not found"]),
                 (["--tasks", tasks, "--model", work / "private"], ["--model: file not found"]),
                 ([*good, "--baseline", work / "private"], ["--baseline: file not found"]),
+                ([*good, "--baseline", answers], ["--baseline: this file is not a record. Give the file that an earlier"]),
+                (["--tasks", tasks, "--replay", answers], ["--replay: this file is not a record."]),
                 ([*good, "--save", tasks], ["--save: the target already exists"]),
                 ([*good, "--junit", work / "private/x.xml"], ["--junit: the parent folder does not exist"]),
             ]
@@ -251,6 +253,11 @@ class CheckoutTests(unittest.TestCase):
                     self.assertNotIn(str(work), proc.stderr)
             proc = quantcheck("text", *good, "--save", "new.json", cwd=work)
             self.assertEqual((proc.returncode, proc.stderr), (0, ""))
+            self.assertFalse(cli.not_a_record(str(work / "new.json")))
+            for text, wrong in (("[1]", True), ("{}\n{}\n", True), ("\udcff", True), ("[" * 100000, True),
+                                ('{"sha256": "damaged"}', False)):
+                (work / "other").write_bytes(text.encode("utf-8", "surrogateescape"))
+                self.assertEqual(cli.not_a_record(str(work / "other")), wrong, text[:20])
             with mock.patch("os.access", return_value=False):
                 self.assertEqual(cli.text_problems(["--save", str(work / "sub/x")]),
                                  ["--save: the parent folder is not writable."])
