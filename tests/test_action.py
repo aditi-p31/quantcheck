@@ -301,7 +301,7 @@ class FileTests(unittest.TestCase):
         self.assertEqual(step["env"], {k: "${{ inputs.%s }}" % v for k, v in variables.items()})
         self.assertEqual((step["run"], step["shell"]), (script, "bash"))
         jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
-        self.assertEqual(jobs["action"]["strategy"]["matrix"]["os"], ["ubuntu-24.04", "macos-latest", "windows-latest"])
+        self.assertEqual(jobs["action"]["strategy"]["matrix"]["os"], ["ubuntu-24.04", "macos-15-intel", "windows-latest"])
         for used in jobs["action"]["steps"]:
             if used.get("uses") == "./":
                 self.assertLessEqual(set(used["with"]), set(defaults))
