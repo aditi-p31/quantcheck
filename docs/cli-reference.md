@@ -60,6 +60,7 @@ their usage to stderr and exit 2 without running the script.
 | `quantcheck packs` | none, new in the package | nothing |
 | `quantcheck quick` | asks a server or one GGUF, then runs `harness/text_screen.py` | a running server, or llama-server |
 | `quantcheck sweep` | the same for many targets | running servers, or llama-server |
+| `quantcheck tools` | none, new in the package. [The guide](tools.md) | a running OpenAI-compatible server |
 
 `quantcheck verify-run` is another spelling of `quantcheck verify`.
 

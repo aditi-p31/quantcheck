@@ -73,4 +73,4 @@ The screen then shows only the ids of your tasks.
 
 For another server, add `--base-url URL`, and `--key-env NAME` if it needs a key. For CI, add `--json FILE` or `--junit FILE`. The file `tools.private.json` holds all questions and answers.
 
-**So far we tried this only with stand-in servers, not with a real model.** The examples above come from them.
+**Tried so far, on one Mac:** `qwen2.5-coder:1.5b` with Ollama and with llama.cpp, and `qwen2.5-coder:0.5b` with Ollama. In all three runs only 1 of 14 was right, because the model wrote its calls as text. With a chat template that does not know tools, it made no call at all. No model with working tool calls was tried yet. The examples above come from a stand-in server.
