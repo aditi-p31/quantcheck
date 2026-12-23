@@ -106,7 +106,8 @@ ALIASES = {"verify-run": "verify"}
 GROUPS = (
     ("No model needed", ("demo", "verify", "digests", "text", "convert-chat", "check-exports", "review", "card",
                          "report", "doctor", "packs")),
-    ("Needs a running model server", ("endpoint", "quick", "sweep", "tools")),
+    ("Running server or GGUF file with llama.cpp", ("quick", "sweep")),
+    ("Needs a running model server", ("endpoint", "tools")),
     ("Files on the Hugging Face Hub", ("hub ls", "fetch")),
     ("Needs llama.cpp", ("compare", "text --model")),
     ("Needs Ollama and evalplus", ("screen",)),
@@ -119,7 +120,7 @@ SUMMARIES = {
     "fetch": "download GGUF files, verify them and print where they are",
     "hub ls": "list the GGUF files of a repository with their sizes",
     "packs": "list the bundled task files, or print the path of one",
-    "quick": "first check of one model with a bundled task pack",
+    "quick": "check one model with --model NAME or --gguf FILE.gguf",
     "report": "write one page about the folder of a quick run or of a sweep",
     "sweep": "the same tasks on many builds, one after another, in one table",
     "tools": "check if a model still calls tools (functions) properly",

@@ -30,6 +30,7 @@ NO_ANSWER = (400, 422, 500)  # the server could not answer this one question. An
 GIVE_UP = 3  # so many of them before the first answer end the run too
 ID = re.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 PROBLEMS = {
+    "invalid_call": "invalid tool call",
     "call_as_text": "wrote the call as text", "no_call": "no call", "cut_off": "cut off", "no_text": "no text",
     "wrong_function": "wrong function", "broken_json": "broken JSON arguments", "missing_field": "a field is missing",
     "unknown_field": "unknown field", "wrong_type": "wrong type", "number_as_text": "number sent as text",
@@ -158,6 +159,7 @@ def arguments_of(value):
     if isinstance(value, str):
         try:
             value = json.loads(value, object_pairs_hook=once)
+            json.dumps(value, allow_nan=False)  # NaN and overflows are not usable tool arguments
         except Twice as exc:
             return None, ("repeated_field", str(exc))
         except (ValueError, RecursionError):
@@ -250,6 +252,13 @@ def signed(text):
 def holds(text, wanted):
     """True if the text has these words. A number must not be a part of another number, and -23 is not 23."""
     text, wanted = signed(text), signed(wanted)
+    # A decimal may end in extra zeros. Neither part of 1e+23 is a standalone 23.
+    if re.fullmatch(r"[+\u2212]?\d+(?:\.\d+)?", wanted):
+        whole, _, fraction = wanted.partition(".")
+        fraction = fraction.rstrip("0")
+        number = re.escape(whole) + (r"\." + fraction + "0*" if fraction else r"(?:\.0+)?")
+        before = r"(?<!\d)(?<!\d,)(?<!\.)(?<!\u2212)(?<!\de)(?<!\de[+\u2212-])" if whole[0].isdigit() else r"(?<!\de)"
+        return bool(re.search(before + number + r"(?![.,]?\d|e[+\u2212-]?\d)", text))
     before = "" if wanted[0] == "\u2212" else r"(?<!\d)(?<!\d[.,])" + (r"(?<!\u2212)" if wanted[0].isdigit() else "")
     return bool(re.search(r"%s%s(?:\.0+)?(?![.,]?\d)" % (before, re.escape(wanted)), text))
 
@@ -305,6 +314,8 @@ def judge(task, reply):
     calls, old, text, ended = calls_of(message), old_call(message), answer_of(text_of(message.get("content"))), ending(reply)
     if (message.get("tool_calls") or old) and not wanted.get("calls"):
         return "call_not_needed", None
+    if not isinstance(message.get("tool_calls"), (list, type(None))) or not isinstance(message.get("function_call"), (dict, type(None))):
+        return "invalid_call", None
     if not calls:
         if is_call_text(text, task):
             return "call_as_text", None
@@ -332,18 +343,33 @@ def judge(task, reply):
         return "extra_call", "text"
     if ended:
         return ended, None
-    ids = [call["id"] for call in message["tool_calls"] if call.get("id")]  # an agent finds the result of a call by its id
+    # Some local servers omit IDs and types. A supplied ID must identify one function call.
+    if any(call.get("type", "function") != "function" for call in message["tool_calls"]):
+        return "invalid_call", None
+    ids = [call["id"] for call in message["tool_calls"] if "id" in call]
+    if any(not isinstance(key, str) or not key.strip() for key in ids):
+        return "invalid_call", None
     return ("repeated_id", None) if any(name in ids[:place] for place, name in enumerate(ids)) else None
 
 
-def same_model(reply, place, seen):
+def same_model(reply, place, seen, expected=None):
     """(model name, system fingerprint) in the replies so far, None before the first. No result can come from two models or
     servers, or from an end that is not known here.
     """
     if reply is None:
         return seen
-    finish = reply["choices"][0].get("finish_reason")
-    new, build = str(reply.get("model") or ""), reply.get("system_fingerprint") or None
+    choices = reply.get("choices") if isinstance(reply, dict) else None
+    choice = choices[0] if isinstance(choices, list) and len(choices) == 1 else None
+    message = choice.get("message") if isinstance(choice, dict) else None
+    if not isinstance(message, dict) or message.get("role") != "assistant":
+        raise Stop("expected a single assistant reply to %s. Check the server's chat format." % place)
+    finish = choice.get("finish_reason")
+    new, build = reply.get("model"), reply.get("system_fingerprint")
+    if (new is not None and (not isinstance(new, str) or not new.strip())) or not isinstance(build, (str, type(None))):
+        raise Stop("the reply to %s has an invalid model name or system fingerprint." % place)
+    if expected is not None and new != expected:
+        raise Stop("the reply to %s does not match --reported-model. Check the model at --base-url." % place)
+    new, build = new or "", build or None
     name, first = seen or (new, build)
     if name and new and new != name:
         words = "the replies name more than one model: %s, then %s at %s. One result must be about one model."
@@ -399,10 +425,8 @@ def ask(server, payload, place, first):
                        % (place, status[0])) from None
         return None, status[0]
     try:
-        reply = json.loads(body.decode("utf-8"))
-        if not isinstance(reply["choices"][0]["message"], dict):
-            raise ValueError
-    except (ValueError, KeyError, IndexError, TypeError, RecursionError):
+        reply = card.parse(body.decode("utf-8"))
+    except (ValueError, card.Refused):
         raise Stop("the reply to %s is not a chat completion. Check --base-url." % place) from None
     if server.leaks(reply):
         raise Stop("the reply to %s repeats the key, so nothing was saved." % place)
@@ -421,7 +445,7 @@ def ask_all(server, args, tasks):
         place = "question %d of %d" % (number, len(tasks))
         reply, status = ask(server, payload, place, not answered)
         answered = answered or reply is not None
-        seen = same_model(reply, place, seen)
+        seen = same_model(reply, place, seen, args.reported_model)
         if not answered and number >= min(GIVE_UP, len(tasks)):
             raise Stop("the server answered none of the first %d questions (HTTP %d). Its log can say why." % (number, status))
         problem, field = judge(task, reply) or (None, None)
@@ -450,6 +474,8 @@ def read_baseline(path, questions):
         seen = None
         for number, row in enumerate(rows, 1):
             seen = same_model(row["reply"], "question %d" % number, seen)
+        if seen and data.get("models_reported") != ([seen[0]] if seen[0] else []):
+            raise Stop("the reported model names disagree with the saved replies.")
         right = [judge(task, row["reply"]) is None for task, row in zip(questions.tasks, rows)]
     except Stop as exc:
         raise Stop("--baseline: %s Ask the old build again." % exc) from None
@@ -590,6 +616,7 @@ def build_parser():
                "--min-passed or worse than --baseline, 2 no result. Guide: " + GUIDE)
     parser.set_defaults(key_header=None, timeout=endpoint.TIMEOUT, include_answers=False, min_system_passed=None, max_newly_failed=None)
     parser.add_argument("--model", metavar="NAME", help="model name on the server")
+    parser.add_argument("--reported-model", metavar="NAME", help="require this exact model name in every reply")
     parser.add_argument("--list", action="store_true", help="print the models that the server reports, and stop")
     parser.add_argument("--base-url", metavar="URL", help="address of the server, for example http://127.0.0.1:11434/v1")
     parser.add_argument("--key-env", metavar="NAME", help="name of the environment variable that holds the API key")
@@ -611,6 +638,8 @@ def connect(args, root):
     url, listed = quick.find_server(args, root)
     quick.choose_model(args.model, listed)
     server, chat, local = endpoint.connect(root, url, args.key_env, args.timeout, args.allow_http)
+    if server.leaks(args.reported_model):
+        raise Stop("the key is part of another option. Give it only in the variable of --key-env.")
     if not local:
         proxy = endpoint.read_proxy(chat)
         note("quantcheck tools: %s is not this machine. The questions are sent there%s" % (
@@ -620,6 +649,8 @@ def connect(args, root):
 
 def check(args, root, installed):
     begun, questions = endpoint.now(), Questions(args.tasks)
+    if args.reported_model is not None and not args.reported_model.strip():
+        raise Stop("--reported-model needs a nonempty model name.")
     outcome.check_minimum(args.min_passed, questions)
     outcome.new_files({"--junit": args.junit, "--json": args.json}, root, installed, (), args.out_dir, (FILE,))
     old = read_baseline(args.baseline, questions) if args.baseline is not None else None

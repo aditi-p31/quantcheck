@@ -17,7 +17,9 @@ The demo needs no model and no network. You need Python 3.9 or newer and no othe
 
 ## Check your own model
 
-Start Ollama or a llama.cpp server, then:
+With llama.cpp installed, check one local file with `quantcheck quick --gguf FILE.gguf`. This starts a temporary server and needs no reference model.
+
+For a running Ollama or llama.cpp server, run
 
 ```sh
 quantcheck quick --list

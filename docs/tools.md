@@ -1,6 +1,6 @@
 # Does this model still call tools properly?
 
-An agent needs a model that calls tools (functions). A smaller file or a wrong chat template can break this without any error. `quantcheck tools` asks 14 easy questions and shows what went wrong. Three models from Ollama's library, on one Mac:
+A smaller build or a wrong chat template can silently break tool calls. `quantcheck tools` checks 14 questions. These three Ollama models ran on one Mac.
 
 | Model | Right |
 |---|---|
@@ -10,7 +10,7 @@ An agent needs a model that calls tools (functions). A smaller file or a wrong c
 
 ## Try it
 
-You need [QuantCheck](cli.md) and a running model server, such as Ollama or llama.cpp. No tool is run.
+Start Ollama or llama.cpp. [QuantCheck](cli.md) checks calls without executing them.
 
 ```sh
 quantcheck tools --list                # the models on your running server
@@ -38,7 +38,15 @@ Compare another build with this one:
   quantcheck tools --model OTHER-MODEL --baseline quantcheck-tools-TIME/tools.private.json
 ```
 
-Two questions need no tool, and two are about using a tool result. Without `--min-passed N` there is no limit.
+Two questions need no tool and two use tool results. Set a threshold with `--min-passed N`.
+
+For an alias, check which build the server reports.
+
+```sh
+quantcheck tools --model staging --reported-model build-42 --min-passed 12
+```
+
+With `--reported-model`, a missing or different name stops the run (exit 2). This cannot verify the weights.
 
 ## Did the new build get worse?
 
@@ -81,7 +89,7 @@ The screen then shows only the ids of your tasks.
 | 1 | below `--min-passed`, or worse than the baseline |
 | 2 | no result. The last line says why |
 
-A right answer counts only if it is complete: not cut off, refused or filtered, without an error. There is no result if the replies name two models or system fingerprints, have an unknown finish reason, or are those of the baseline from a cache. With `--baseline`, another `--model` needs another model in the replies. The screen shows an alias.
+Only complete answers count. Errors, refusals, truncation and filtering fail a task. Mixed models or fingerprints, unknown finish reasons and cached baseline replays give no result. With `--baseline`, different requested names must yield different reported names.
 
 For another server, add `--base-url URL`, and `--key-env NAME` if it needs a key. For CI, add `--json FILE` or `--junit FILE`. The file `tools.private.json` holds all questions and answers.
 

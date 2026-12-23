@@ -117,7 +117,7 @@ class CommandTableTests(unittest.TestCase):
         for args in ([], ["--help"]):
             proc = quantcheck(*args)
             self.assertEqual((proc.returncode, proc.stderr), (0, ""))
-            for text in ("No model needed", "Needs llama.cpp", "Needs Ollama and evalplus", *cli.COMMANDS):
+            for text in ("No model needed", "Running server or GGUF", "--gguf FILE.gguf", "Needs llama.cpp", "Needs Ollama and evalplus", *cli.COMMANDS):
                 self.assertIn(text, proc.stdout)
 
     def test_version(self):

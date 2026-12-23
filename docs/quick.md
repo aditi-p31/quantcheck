@@ -1,6 +1,8 @@
 # Does this model work at all?
 
-`quantcheck quick` asks a model 22 easy questions and shows what it got wrong. You need [QuantCheck](cli.md) and a running model server, such as Ollama or llama.cpp.
+[QuantCheck](cli.md) asks 22 easy questions. With llama.cpp installed, `quantcheck quick --gguf FILE.gguf` starts a temporary server.
+
+For a running server like Ollama, use
 
 ```sh
 quantcheck quick --list                # the models on your running server

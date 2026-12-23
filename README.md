@@ -35,7 +35,9 @@ You can also [explore the results in your browser](https://huggingface.co/spaces
 
 ## Check your own model
 
-This works with a running Ollama or llama.cpp server and needs no questions of your own:
+With a single file and llama.cpp installed, run `quantcheck quick --gguf FILE.gguf`. No reference model is needed.
+
+For a running Ollama or llama.cpp server, run
 
 ```sh
 quantcheck quick --list
@@ -68,7 +70,7 @@ For other checks:
 
 ## What you can find out
 
-- **Does this model work at all?** Broken builds repeat themselves, stop early or answer nonsense. QuantCheck fails every answer that is cut off, empty or against the rules you set.
+- **Does this model work at all?** Broken builds repeat themselves, stop early or answer nonsense. The quick check flags cut-off and empty answers.
 - **Did the new build break something the old one could do?** Two builds can have the same score and still fail different questions. [Compare them question by question](https://github.com/aditi-p31/quantcheck/blob/main/examples/text/README.md).
 - **Can my release pipeline catch this?** Yes. Set a limit, and a bad result ends with an error code. There is a [CI example](https://github.com/aditi-p31/quantcheck/blob/main/examples/text/ci/README.md) that you can run without a model.
 

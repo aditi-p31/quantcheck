@@ -176,6 +176,22 @@ class QuestionTests(unittest.TestCase):
             with self.subTest(name=name, message=message):
                 self.assertIsNone(self.judge(name, message))
 
+    def test_malformed_call_metadata_cannot_pass(self):
+        for field, value in (("id", 7), ("id", ""), ("id", " "), ("id", None), ("type", "other")):
+            message = good(TASKS["timer"])[0]
+            message["tool_calls"][0][field] = value
+            self.assertEqual(self.judge("timer", message), ("invalid_call", None))
+        self.assertEqual(self.judge("hello", {"content": "Hello", "tool_calls": {}}), ("invalid_call", None))
+        self.assertEqual(self.judge("hello", {"content": "Hello", "function_call": "foo"}), ("invalid_call", None))
+        for value in ("NaN", "Infinity", "1e309"):
+            self.assertEqual(tools.arguments_of('{"x":%s}' % value), (None, ("broken_json", None)))
+
+    def test_numeric_parts_of_another_value_do_not_count(self):
+        for number in ("-.23", "23.5", "1e23", "1E+23", "1e-23", "23e4", "23.0e-3"):
+            self.assertFalse(tools.holds("It is " + number, "23"), number)
+        self.assertTrue(tools.holds("It is \u221223.500 degrees.", "-23.5"))
+        self.assertTrue(tools.holds("It is 23 degrees.", "23.00"))
+
     def test_what_the_screen_calls_them(self):
         reply = {"choices": [{"message": WRONG["heating"]}]}
         self.assertEqual(tools.did(reply), 'set_heating {"degrees": 21.5, "mode": "eco"')
@@ -348,6 +364,41 @@ class RunTests(ToolCase):
             Path("bad.json").write_text(json.dumps(dict(self.saved("old"), **change)))
             self.assertIn(words, self.run_tools(good, "--baseline", "bad.json", code=2, out_dir="d"))
             self.assertEqual(self.server.chats(), 0)
+
+    def test_exact_reported_name_is_optional_and_fails_closed(self):
+        self.run_tools(good, "--reported-model", "build-42", change=model_name("build-42"))
+        for i, actual in enumerate((None, "another-build")):
+            folder = "bad%d" % i
+            err = self.run_tools(good, "--reported-model", "my-model", "--json", folder + ".json",
+                                 "--junit", folder + ".xml", code=2, out_dir=folder, change=model_name(actual, "time"))
+            self.assertIn("does not match --reported-model", err)
+            self.assertEqual(self.server.chats(), 2)
+            self.assertFalse(Path(folder).exists())
+            self.assertIsNone(json.loads(Path(folder + ".json").read_text())["targets"][0]["passed"])
+            self.assertNotIn("another-build", err + Path(folder + ".json").read_text() + Path(folder + ".xml").read_text())
+        self.assertIn("nonempty", self.run_tools(good, "--reported-model", " ", code=2))
+        self.assertEqual(self.server.chats(), 0)
+        self.assertIn("key is part", self.run_tools(good, "--reported-model", KEY, "--key-env", "QC_TEST_KEY",
+                                                    key=KEY, code=2, out_dir="secret"))
+        self.assertEqual(self.server.chats(), 0)
+        self.no_key_in_files()
+
+    def test_ambiguous_or_malformed_replies_cannot_be_scored(self):
+        for change in (lambda _, r: r["choices"].append(r["choices"][0]), with_fields("message", "weather", role="user"),
+                       model_name(" "), model_name(42), with_fields("reply", "weather", system_fingerprint=[])):
+            err = self.run_tools(good, code=2, change=change)
+            self.assertIn("question 1", err)
+            self.assertEqual(self.server.chats(), 1)
+            self.assertFalse(Path("out").exists())
+
+    def test_baseline_metadata_must_match_its_replies(self):
+        self.run_tools(good, out_dir="old")
+        data = self.saved("old")
+        data["models_reported"] = ["other-build"]
+        Path("bad.json").write_text(json.dumps(data))
+        err = self.run_tools(good, "--baseline", "bad.json", code=2)
+        self.assertIn("disagree", err)
+        self.assertEqual(self.server.chats(), 0)
 
     def test_replies_that_name_two_models(self):
         err = self.run_tools(good, "--min-passed", 14, "--json", "r.json", code=2, change=model_name("/home/ana/other-model", "time"))

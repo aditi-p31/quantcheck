@@ -98,7 +98,7 @@ quantcheck compare --reference ORIGINAL-F16.gguf --quantized BUILD.gguf \
 
 1. The model name and the count, for example "0 of 22 easy questions right, flagged".
 2. One or two of the wrong answers as printed. Garbage, repeated words and empty answers point to a broken build.
-3. What to do next. If a 2-bit or 3-bit build fails, try the q4_K_M build of the same model. If that one fails too, the model may be too weak. If `tools` says that calls were written as text, the chat template or the tool parser of the server may be missing. If another build makes proper calls on the same server, the server is not the cause.
+3. What to do next. If a 2-bit or 3-bit build fails, try the q4_K_M build of the same model. If that one fails too, the model may be too weak. If `tools` says that calls were written as text, the chat template or the tool parser of the server may be missing. Even on one server, different builds can use different templates and parsers. Check both before assigning a cause.
 
 Say only what the tool printed. A pass means that this short check found no problem. It does not mean that the model is good or safe.
 
