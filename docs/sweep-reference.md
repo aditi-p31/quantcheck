@@ -39,7 +39,7 @@ again with `--details` asks no model twice. This is the start of the output with
 ### QuantCheck sweep: 8 targets, 22 tasks
 
 Tasks: pack smoke version 2, SHA-256 `85068797139d8125f9cfe8b7b771a5146fb9146b6ee11e17a42a597236a2dc91`
-Made with QuantCheck 3.7.0.dev0. Started 2026-12-22T11:40:29Z, finished 2026-12-22T11:40:30Z (from index.json).
+Made with QuantCheck 3.7.0. Started 2026-12-22T11:40:29Z, finished 2026-12-22T11:40:30Z (from index.json).
 Asked with: at most 96 tokens for one answer, a fixed seed, at most 300 s for one reply of a server.
 
 | Label | Model asked for | Model as reported | Passed | Newly failed | Result with these limits: no task may fail that passed in the baseline f16 | Failed rules | Seconds |
@@ -287,12 +287,7 @@ It cannot find everything:
 
 A check needs the same grader. If another version of quantcheck has another one, or writes other columns, it exits 2 and
 names the version that made the sweep. For a folder with other columns it compares nothing and says what to do: check the
-folder with the version that made it, or make the sweep again in a new folder. Folders made with an early copy of the development
-version 3.7.0.dev0 are such a case. Their version number is the same, so the line for them is:
-
-```console
-quantcheck sweep: table.csv does not have the columns that this version of quantcheck writes, so nothing was compared. The sweep was made with quantcheck '3.7.0.dev0' and this is 3.7.0.dev0, so an earlier copy with the same version number made it, or table.csv was changed. Check the folder with the version that made it, or make the sweep again in a new --out-dir
-```
+folder with the version that made it, or make the sweep again in a new folder.
 
 A folder from before `environment` was added is compared as it was written then, without the lines for failed tasks and without
 the line above each card. In a folder from before `other_files` was added, the row of the baseline does not say `(not compared)`.

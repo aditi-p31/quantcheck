@@ -711,7 +711,7 @@ class GuideTests(QuickCase):
         guide = (ROOT / "docs/quick-reference.md").read_text(encoding="utf-8")
         blocks = [block.split("```", 1)[0] for block in guide.split("```text\n")[1:]]
         code, out, _ = self.call("--base-url", server.url, "--model", "demo:q2_k", "--out-dir", "second")
-        time = re.compile(r"(?<=started )[0-9TZ:-]+")
+        time = re.compile(r"(?<=started )[0-9TZ:-]+|(?<=with QuantCheck )[0-9][0-9a-z.]*[0-9]")  # and the version
         self.assertEqual((code, time.sub("", out)), (1, time.sub("", blocks[0])))
         code, out, _ = self.call("--base-url", server.url, "--model", "demo:q8_0", "--out-dir", "first")
         self.assertEqual(code, 0)

@@ -740,8 +740,8 @@ class GuideTests(QuickCase):
         table = guide.split("```markdown\n", 1)[1].split("```", 1)[0]
         Path("builds.txt").write_text(manifest.replace("http://127.0.0.1:18080/v1", server.url), encoding="utf-8")
 
-        def plain(text):  # the times and the seconds differ in each run
-            return re.sub(r"\d{4}-\d\d-\d\dT[\d:]+Z|\| \d+\.\d+ \|$", "TIME", text, flags=re.M)
+        def plain(text):  # the times and the seconds differ in each run, and the version in each release
+            return re.sub(r"\d{4}-\d\d-\d\dT[\d:]+Z|\| \d+\.\d+ \|$|(?<=with QuantCheck )[0-9][0-9a-z.]*[0-9]", "TIME", text, flags=re.M)
         code, out, _ = self.call("builds.txt", "--baseline", "f16", "--out-dir", "study", command="sweep")
         self.assertEqual(code, 1)
         self.assertTrue(plain(out).startswith(plain(table)))
