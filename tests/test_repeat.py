@@ -356,7 +356,9 @@ class ShortTests(RepeatCase):
         self.assertIn("No limit was given, so there is no result.", out)
         self.assertIn(" --seed 5 --temperature 0.7 --model OTHER-MODEL --baseline q/record.private.json\n", out)
         out += self.sweep(*self.targets(server, "a"), "--temperature", "0.7", "--out-dir", "o")[1]
-        self.assertNotIn("17", out)  # that limit is from runs at temperature 0
+        # The suggested command includes the test server's random port (e.g. 41767).
+        # Only the address may contain 17, the limit for runs at temperature 0.
+        self.assertNotIn("17", out.replace(server.url, ""))
         for words in ("Asked with: temperature 0.7, seed 5. The figures from real runs were made at temperature 0 and say nothing about "
                       "temperature 0.7.", "Asked with: temperature 0.7, seed 42. The figures from real runs"):
             self.assertIn(words, " ".join(out.split()))
