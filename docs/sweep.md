@@ -2,7 +2,7 @@
 
 `quantcheck sweep` asks many builds the same 22 easy questions and shows the results in one table.
 
-List your builds in a text file, one on each line. This is `builds.txt`, for Ollama on your computer:
+List your builds in a text file, one on each line. This `builds.txt` is for Ollama:
 
 ```text
 q4_k_m=http://127.0.0.1:11434/v1 my-model:q4_k_m
@@ -38,11 +38,19 @@ All answers: my-sweep/records
 
 These are saved answers of a real model, qwen2.5-coder 1.5b. The two smaller builds were made from the `q4_k_m` file, and 4,096 random bytes were written into the damaged one.
 
-A build is flagged if it fails a question that the baseline passed, even if it is only one.
+A build is flagged if it fails even one question that the baseline passed.
 
 **Get the lines from your server:** `quantcheck quick --list > builds.txt` writes one for each model. You can leave out the name in front of `=`.
 
-**A line can also be a file:** `LABEL=FILE.gguf` or `LABEL=hf:OWNER/REPO/FILE.gguf`. This needs llama.cpp. If a server needs a key, write `key-env=NAME` at the end of its line, with the name of the variable that holds the key.
+**A line can also be a file:** `LABEL=FILE.gguf` or `LABEL=hf:OWNER/REPO/FILE.gguf`. This needs llama.cpp. If a server needs a key, end its line with `key-env=NAME`, the name of the variable that holds the key.
+
+## Ask each build three times
+
+```sh
+quantcheck sweep builds.txt --baseline q4_k_m --out-dir my-repeats --repeat 3
+```
+
+This lists the questions whose result changed. One bad repeat flags a build. In three real runs, two qwen2.5 1.5b builds never changed a result.
 
 ## Options that you may need
 
@@ -53,7 +61,7 @@ A build is flagged if it fails a question that the baseline passed, even if it i
 | `--tasks FILE` | [your own questions](../examples/text/README.md) |
 | `--details` | the whole table, with all measurements |
 
-Without a baseline or a limit, nothing is flagged. If a sweep stops, run the same command again. It goes on where it was.
+Without a baseline or a limit, nothing is flagged. If a sweep stops, the same command goes on where it was.
 
 ## Exit codes
 
@@ -61,9 +69,9 @@ Without a baseline or a limit, nothing is flagged. If a sweep stops, run the sam
 |---|---|
 | 0 | no build is flagged |
 | 1 | at least one build is flagged |
-| 2 | no result, because an option or a file cannot be used or written |
-| 4 | at least one build has no full result. The last lines say why |
+| 2 | no result, because an option or a file cannot be used |
+| 4 | a build has no full result. The last lines say why |
 
-The folder has all questions and answers, and the table as Markdown and CSV. Look at it before you share it.
+The folder has all questions and answers, so look at it before you share it.
 
-**More:** [every option, column and limit](sweep-reference.md) · [GitHub, GitLab and Jenkins](ci.md)
+**More:** [one page to share](report.md) · [every option, column and limit](sweep-reference.md) · [GitHub, GitLab and Jenkins](ci.md)

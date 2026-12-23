@@ -43,6 +43,10 @@ NAME = re.compile(r"[0-9A-Za-z][0-9A-Za-z ._:+()=,-]{0,199}")
 # The two forms that llama.cpp programs print, new and old.
 LLAMA = re.compile(r"build (\d+), commit ([0-9a-z]+)|version: (\d+) \(([0-9a-z]+)\)", re.ASCII)
 NO_NAME = "name left out"
+STANDARD = {"temperature": 0, "seed": 42}  # the decode settings of the text screen. A card names only other ones
+ASKED = "Decode settings asked for"
+NO_RUN_FILE = (ASKED + ": the card has them, and no .run.json file next to the record is about these answers. The record has no place for "
+               "these settings. Put the .run.json file of the run next to the record, then check again.")
 
 
 class Refused(Exception):
@@ -308,6 +312,54 @@ def code_facts(root, folder):
     return finish(facts, "statement.json", statement, "quantcheck card --check CARD.md RESULT_FOLDER")
 
 
+def run_files(path):
+    """The .run.json files that can belong to a record: next to it, or in the folder answers of a sweep."""
+    path = Path(os.path.abspath(path))
+    found = sorted(path.parent.glob("*.run.json"))
+    for folder in list(path.parents)[:2]:  # records/LABEL.private.json or records/LABEL/2.private.json
+        if folder.name == "records":
+            found.append(folder.parent / "answers" / path.relative_to(folder).with_suffix(".jsonl.run.json"))
+    return [file for file in found if file.is_file()]
+
+
+def saved_settings(path, answers):
+    """The temperature and the seed in each .run.json file that is about the answers of this record."""
+    found = []
+    for file in run_files(path) if answers else ():
+        try:
+            data = parse(decode(read(str(file), file.name), file.name))
+            if data.get("answers_sha256") == answers:
+                found.append({key: data["requested"][key] for key in STANDARD})
+        except (Refused, KeyError, TypeError):
+            continue  # a file of something else
+    return found
+
+
+def is_standard(asked):
+    return not asked["temperature"] and asked["seed"] in (None, STANDARD["seed"])
+
+
+def asked_with(path, answers):
+    """The temperature and the seed that the answers were asked with if they are not the standard ones, or None.
+
+    A record of imported answers has no place for them. They are in the .run.json file of quantcheck endpoint, which has the
+    SHA-256 of the answers file. Without a seed at temperature 0 there is no entry, as before these options existed.
+    """
+    found = saved_settings(path, answers)
+    if not found:
+        return None
+    require(all(entry == found[0] for entry in found),
+            "two .run.json files are about the answers of this record and have different decode settings")
+    heat, seed = found[0]["temperature"], found[0]["seed"]
+    require(type(heat) in (int, float) and 0 <= heat <= 2 and (seed is None or type(seed) is int and 0 <= seed < 2 ** 31),
+            "the .run.json file has no usable temperature or seed")
+    return None if is_standard(found[0]) else found[0]
+
+
+def settings_words(asked):
+    return "temperature %s, %s" % (asked["temperature"], "no seed" if asked["seed"] is None else "seed %d" % asked["seed"])
+
+
 def text_facts(root, path, tasks, baseline=None, minimum=None, block=False):
     require(minimum is None or minimum > 0, "--min-passed must be at least 1")
     require(tasks, "a record of quantcheck text needs its task file. Add --tasks TASKS.jsonl")
@@ -370,6 +422,8 @@ def text_facts(root, path, tasks, baseline=None, minimum=None, block=False):
         facts[key] = source.get(key)
     facts.update(tasks_sha256=saved["tasks_sha256"], grader_sha256=saved["grader_sha256"],
                  baseline_sha256=sha256(old) if baseline else None)
+    asked = asked_with(path, source.get("answers_sha256"))
+    facts.update({"asked_with": asked} if asked else {})
     return finish(facts, "record of quantcheck text --save", record, command + " RECORD.json")
 
 
@@ -493,6 +547,9 @@ def markdown(facts):
             rows += [(limit + "minimum passed", "none" if minimum is None else shown(minimum)),
                      (limit + "stop on a newly failed task", shown(given["fail_on_regression"]))]
         rows.append(("Source of the answers", facts["source"]))
+        if facts.get("asked_with"):
+            rows.append((ASKED, "%s. The standard run has %s" % (
+                settings_words(facts["asked_with"]), settings_words(STANDARD))))
         rows += [("SHA-256 of the " + label, code(facts[key])) for key, label in (
             ("answers_sha256", "answers file"), ("model_sha256", "model file"), ("server_sha256", "llama-server program"),
             ("template_sha256", "chat template"), ("tasks_sha256", "task file"), ("grader_sha256", "grader"),
@@ -667,6 +724,10 @@ def main(argv, root):
         facts = make(root, args.result, args.tasks, args.baseline, args.min_passed, args.fail_on_regression)
         if text is not None:
             found = difference(text, facts)
+            # The first difference is the row or the key of the settings, because their file is not there.
+            if found and facts["check"] == "text" and facts["answers_sha256"] and not facts.get("asked_with") and re.search("'(%s|asked_with)'" % ASKED, found) \
+                    and not saved_settings(args.result, facts["answers_sha256"]):
+                found = NO_RUN_FILE
             output = "difference in " + found if found else equal(text, facts)
         else:
             output = as_json(facts) if args.format == "json" else markdown(facts)

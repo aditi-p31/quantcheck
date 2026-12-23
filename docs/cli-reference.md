@@ -61,6 +61,7 @@ their usage to stderr and exit 2 without running the script.
 | `quantcheck quick` | asks a server or one GGUF, then runs `harness/text_screen.py` | a running server, or llama-server |
 | `quantcheck sweep` | the same for many targets | running servers, or llama-server |
 | `quantcheck tools` | none, new in the package. [The guide](tools.md) | a running OpenAI-compatible server |
+| `quantcheck report` | none, new in the package. [The guide](report.md) | the folder of a `quick` run or of a sweep |
 
 `quantcheck verify-run` is another spelling of `quantcheck verify`.
 
@@ -168,8 +169,9 @@ differs.
   continued, after a part of the answers`.
 - **Settings.** Each request asks for temperature 0, seed 42, at most 128 tokens and no streaming.
   Requests go out one at a time. Change the limit with `--max-tokens`. Use `--no-seed` for a server that
-  refuses a seed. A server can ignore any of these without saying so. The context length, the chat
-  template, prompt caching and other sampling settings stay as the server has them. Some servers shorten a
+  refuses a seed. `--seed` and `--temperature` send other values. No real server was asked with these two yet.
+  A server can ignore any of these without saying so. The context length, the chat template, prompt
+  caching and other sampling settings stay as the server has them. Some servers shorten a
   prompt that is too long. For a comparison, use the same settings and the same server setup in both runs.
 - **Token counts.** If the server reports more completion tokens than the limit, a line on stderr gives the number of
   such answers, and `answers_over_the_token_limit` in the record holds the counts. The result does not change, because

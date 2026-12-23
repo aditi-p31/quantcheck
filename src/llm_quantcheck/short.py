@@ -8,7 +8,7 @@ import textwrap
 import unicodedata
 from urllib.parse import urlsplit
 
-from llm_quantcheck import outcome
+from llm_quantcheck import outcome, repeats
 
 WIDTH = 79  # columns of one line, but a path or a command is never broken
 QUESTION, ANSWER = 42, 18  # columns of the table
@@ -96,7 +96,9 @@ def headline(row, suite, minimum, compared, allowed):
     """The count, the result and the limit that decides it. "compared" is True with a baseline."""
     new = row["newly_failed"]
     text = "%s: %d of %d %s passed" % (row["label"], row["passed"], row["tasks"], kind(suite))
-    if compared:
+    if "repeats" in row:
+        text = "%s: %s %s passed in %d repeats" % (row["label"], repeats.span(row), kind(suite), len(row["repeats"]))
+    elif compared:
         text += ", %d in the baseline" % (row["passed"] + new - row["recovered"])
     system, gates = row.get("minimum_system_passed"), row["gates_failed"]
     if minimum is None and not compared and system is None:
@@ -234,10 +236,21 @@ def compare_command(args, record):
         words += [option, shlex.quote(value)] if value else []
     words += ["--max-tokens", str(args.max_tokens)] if args.max_tokens != outcome.MAX_TOKENS else []
     words += ["--max-tokens-field", args.max_tokens_field] if "max_tokens_field" in vars(args).get("given", {}) else []
+    words += [word for option, value in (("--seed", args.seed), ("--temperature", args.temperature)) if value is not None
+              for word in (option, str(value))]
     words += [flag for flag, there in (("--no-seed", args.no_seed), ("--strip-thinking", args.strip_thinking),
                                        ("--allow-http", args.allow_http)) if there]
     return " ".join(words + (["--gguf", "OTHER.gguf"] if args.gguf else ["--model", "OTHER-MODEL"])
                     + ["--baseline", shlex.quote(record)])
+
+
+def settings_lines(args, times=1):
+    """How the server was asked, for a run with --repeat, --seed or --temperature."""
+    if not repeats.given(args):
+        return []
+    first = repeats.asked(args)
+    return wrapped("Asked with: %s.%s" % (repeats.asked_words(first, times), " %s." % repeats.not_calibrated(first)
+                                          if first["temperature"] else ""))
 
 
 def quick_lines(suite, row, failures, texts, minimum, args, advice, unexplained, record):
@@ -247,6 +260,7 @@ def quick_lines(suite, row, failures, texts, minimum, args, advice, unexplained,
     lines = [headline(row, suite, minimum, compared, args.max_newly_failed)]
     if not flagged:
         lines += wrapped(NOT_SHOWN.get(suite.pack, "The result says nothing beyond your own tasks."))
+    lines += settings_lines(args)
     if failures:
         lines += ["", *(full_list(suite, failures) if args.show_answers else
                         failed_table(suite, failures, texts, ROWS if flagged or not limited else ROWS_OK))]
@@ -268,12 +282,51 @@ def quick_lines(suite, row, failures, texts, minimum, args, advice, unexplained,
     return lines
 
 
+def repeat_lines(suite, runs, row, failures, minimum, args, advice, folder):
+    """The screen of quick --repeat. "row" and "failures" are those of all repeats, and "runs" has each repeat."""
+    times, compared = len(runs), args.baseline is not None
+    lines = [headline(row, suite, minimum, compared, args.max_newly_failed)]
+    if not row["gates_failed"]:
+        lines += wrapped(NOT_SHOWN.get(suite.pack, "The result says nothing beyond your own tasks."))
+    lines += settings_lines(args, times)
+    limited = minimum is not None or compared or args.min_system_passed is not None
+    lines += wrapped(repeats.rule_of_quick(times, compared)) if limited else []
+    if failures:
+        shown = failures if args.show_answers else failures[:ROWS]
+        width = QUESTION if suite.pack else 0
+        rows = [("Question" if suite.pack else "Task", "Failed in", "Problem")] + [
+            (question(suite.tasks[f["number"] - 1], width) if suite.pack else f["task"],
+             "%d of %d repeats" % (len(f["failed_in"]), f["of"]), ", ".join(problems(f["codes"])[:1] if suite.pack else problems(f["codes"])))
+            for f in shown]
+        lines += ["", *table(rows), *(["  and %d more" % (len(failures) - len(shown))] if len(failures) > len(shown) else [])]
+        for found in shown if args.show_answers else ():
+            prompt = suite.tasks[found["number"] - 1]["prompt"]
+            lines += ["  %s:" % found["task"], "      prompt: " + ascii(plain(prompt) if suite.pack else prompt)]
+            lines += ["      answer of repeat %d: %s" % (i, ascii(runs[i - 1]["answers"][found["number"] - 1])) for i in found["failed_in"]]
+    lines += ["", *wrapped("Changed between the repeats: " + repeats.changed_words(row))]
+    said = {}  # the repeats with the same signs share one text
+    for number, run in enumerate(runs, 1):
+        text = " ".join(sign_lines(run["row"], outcome.no_text(run["failures"], run["unexplained"]), args.max_tokens, advice,
+                                   args.min_system_passed)[0])
+        said.setdefault(text, []).append(number)
+    for text, numbers in said.items():
+        where = "every repeat" if len(numbers) == times else "repeat " + ", ".join(map(str, numbers))
+        lines += ["", *wrapped("In %s: %s" % (where, text))] if text else []
+    lines += ["", "All answers: %s, one folder for each repeat" % shlex.quote(folder)]
+    return lines + (wrapped("Add a new --out-dir and %s." % (
+        "--details for all measurements" if args.show_answers else
+        "--show-answers to read whole answers, or --details for all measurements")) if failures else [])
+
+
 # ---------------------------------------------------------------- the screen of sweep
 
-def sweep_lines(suite, rows, failed, options):
-    """The table, the names of the failed tasks of each flagged target, and why a target has no result."""
+def sweep_lines(suite, rows, failed, options, settings=()):
+    """The table, the names of the failed tasks of each flagged target, and why a target has no result.
+
+    "settings" are the lines of settings_lines().
+    """
     baseline, minimum, system = options["baseline"], options["minimum_passed"], options.get("minimum_system_passed")
-    limited = minimum is not None or baseline or system is not None
+    limited, times = minimum is not None or baseline or system is not None, options.get("repeat", 1)
 
     def result(row):
         if row["state"] != "answered":
@@ -283,18 +336,19 @@ def sweep_lines(suite, rows, failed, options):
         return "baseline" if row["label"] == baseline else "OK"
     head = ("Label", "Passed", *(("Newly failed",) if baseline else ()), *(("Result",) if limited or any(
         row["state"] != "answered" for row in rows) else ()))
-    cells = [(row["label"], "%d of %d" % (row["passed"], row["tasks"]) if row["tasks"] else "-",
+    cells = [(row["label"], repeats.count_words(row) if times > 1 else
+              "%d of %d" % (row["passed"], row["tasks"]) if row["tasks"] else "-",
               *(("-" if row["newly_failed"] is None else str(row["newly_failed"]),) if baseline else ()), result(row))[:len(head)]
              for row in rows]
-    lines = ["%s, %d %s%s." % (models(len(rows)), len(suite.tasks), kind(suite),
-                               "" if len(rows) == 1 else " each")]
+    lines = ["%s, %d %s%s%s." % (models(len(rows)), len(suite.tasks), kind(suite),
+                                 "" if len(rows) == 1 else " each", ", %d repeats" % times if times > 1 else "")]
     if limited:
         limits = [outcome.limits_text(minimum, len(suite.tasks), baseline, options.get("max_newly_failed", 0))] \
             if minimum is not None or baseline else []
         limits += ["at least %d of %d tasks with a system message must pass" % (system, suite.system_tasks)] \
             if system is not None else []
-        lines += wrapped("Limit: %s." % " and ".join(limits))
-    lines += ["", *table([head, *cells])]
+        lines += wrapped("Limit: %s.%s" % (" and ".join(limits), repeats.short_rule(baseline) if times > 1 else ""))
+    lines += [*settings, "", *table([head, *cells])]
     names = []
     for row, failures in zip(rows, failed):
         if not row["gates_failed"]:
@@ -308,6 +362,9 @@ def sweep_lines(suite, rows, failed, options):
             names += wrapped("%s%s%s" % (start, ", ".join(f["task"] for f in shown[:ROWS]),
                                          " and %d more" % more if more > 0 else ""))
     lines += ["", *names] if names else []
+    if times > 1:
+        lines += ["", "Changed between the repeats:", *(line for row in rows for line in wrapped(
+            "%s: %s" % (row["label"], repeats.changed_words(row))))]
     reasons = ["%s: %s" % (row["label"], row["reason"]) for row in rows if row["reason"]]  # one line, it can hold a command
     return [*lines, *(["", *reasons] if reasons else []), ""]
 

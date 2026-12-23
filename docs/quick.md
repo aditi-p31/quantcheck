@@ -1,6 +1,6 @@
 # Does this model work at all?
 
-`quantcheck quick` asks a model 22 easy questions and shows what it got wrong. You write no questions yourself. You need [QuantCheck](cli.md) and a running model server, such as Ollama or llama.cpp.
+`quantcheck quick` asks a model 22 easy questions and shows what it got wrong. You need [QuantCheck](cli.md) and a running model server, such as Ollama or llama.cpp.
 
 ```sh
 quantcheck quick --list                # the models on your running server
@@ -51,13 +51,21 @@ All answers: quantcheck-quick-20261223T055025Z/record.private.json
 Add --show-answers to read whole answers, or --details for all measurements.
 ```
 
-The new build is flagged if it fails a question that the old one passed, even if both have the same count. To check many builds at once, use [`quantcheck sweep`](sweep.md).
+The new build is flagged if it fails even one question that the old one passed. For many builds, use [`quantcheck sweep`](sweep.md).
+
+## Ask three times
+
+```sh
+quantcheck quick --model my-model --repeat 3
+```
+
+This lists the questions whose result changed. One bad repeat flags the model. Three real runs of qwen2.5 1.5b gave the same answers.
 
 ## Options that you may need
 
 | Option | Use it for |
 |---|---|
-| `--base-url URL` | a server at another address, such as `https://YOUR-SERVER/v1`. If it needs a key, add `--key-env NAME` with the name of the variable that holds the key |
+| `--base-url URL` | a server at another address, such as `https://YOUR-SERVER/v1`. If it needs a key, add `--key-env NAME`, the name of the variable that holds it |
 | `--gguf FILE` | a model file without a server. This needs llama.cpp |
 | `--strip-thinking --max-tokens 2000` | a model that thinks before it answers |
 | `--tasks FILE` | [your own questions](../examples/text/README.md) |
@@ -73,6 +81,6 @@ The new build is flagged if it fails a question that the old one passed, even if
 | 2 | no result. The last line says why |
 | 3 | llama.cpp could not run the file, only with `--gguf` |
 
-All answers are saved in a new folder on your computer. Without `--base-url`, only servers on your computer are asked. With a server, the model file behind it is not checked.
+All answers are saved in a new folder. Without `--base-url`, only servers on your computer are asked. The model file behind a server is not checked.
 
-**More:** [every option, file and limit](quick-reference.md) · [the questions](packs.md) · [GitHub, GitLab and Jenkins](ci.md)
+**More:** [one page to share](report.md) · [every option, file and limit](quick-reference.md) · [the questions](packs.md) · [GitHub, GitLab and Jenkins](ci.md)

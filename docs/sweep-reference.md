@@ -354,21 +354,28 @@ The command for one model writes the folder `sweep` too, so that the `rm` line o
 
 ## Ask one build several times
 
-Each target is asked once. For a study of stability, list one build on several lines with different labels:
+`--repeat N` asks each target N times, from 1 to 20. Each repeat is a full run with its own record. The table shows the lowest and
+the highest count, and below it the tasks whose result changed, with how often each one passed.
 
-```console
-q4-a=http://127.0.0.1:18080/v1 demo:q4_k_m
-q4-b=http://127.0.0.1:18080/v1 demo:q4_k_m
-```
+- A target is flagged if any of its repeats breaks a limit.
+- With a baseline that is a target, only the tasks that passed in every repeat of the baseline count. A task that already changes there
+  flags no other target.
+- At temperature 0 all repeats send the same requests, with seed 42. Equal repeats then say only that the same answers came back, and
+  a cache can do that too. They do not show how much other samples differ, or what the next run gives.
+- `--temperature T`, from 0 to 2, and `--seed N` change what a server is asked. Above temperature 0 each repeat has the next seed, so
+  that the repeats are different samples. All limits and [real runs](#real-runs) on these pages are about temperature 0.
+- The settings of a GGUF file stay fixed. To change them, start `llama-server -m FILE` yourself and give its address as the target.
+- The files of a repeat have its number: `records/LABEL/2.private.json`. `table.csv` and `table.jsonl` have one row for each repeat, and
+  three more columns: `repeat`, and for all repeats of the target together `target_newly_failed` and `target_result`.
+- If a repeat gets no result, the later ones of this target are not asked. The same command goes on there. Another `--repeat`, `--seed`
+  or `--temperature` needs a new folder.
 
-The table then has one row for each. If one of them is the baseline, the output says that the other is the same model. This shows if the same server gives the same count again with the same settings. It does not
-show how the result changes with another seed or temperature, or after a restart of the server. Equal rows do not prove that
-the next run is equal.
+One build on several lines with different labels works too. The table then has one row for each.
 
 ## What a sweep does not show
 
 - Which model file is behind a server. Use GGUF targets for that.
-- How much a result changes from run to run. Each target is asked once.
+- How much a result changes from run to run. Without `--repeat` each target is asked once.
 - That a build is broken because it was flagged. A model that reasons first can use up the 96 tokens and give no text, or put a
   thinking block in the answer. The output has a note then. See
   [Models that reason first](quick-reference.md#models-that-reason-first).
@@ -408,6 +415,10 @@ lower level from the Q4_K_M file. The lower levels were made with `llama-quantiz
 full-precision file. Such a file is worse than one of the same level made from full precision, so it is a harder case for the model
 and an easier one for the pack.
 
+On 2026-12-23 two builds of qwen2.5 1.5b instruct from the Ollama library, Q4_K_M and Q2_K, were asked with `--repeat 3` and the
+first one as the baseline. They passed 20 and 11 of 22 in all three repeats, and all repeats of a build gave the same answers. Ten
+tasks newly failed, exit 1. `quantcheck report` made its page from this folder.
+
 [The packs guide](packs-reference.md#real-runs) has the figures, the runs of version 1 and what they do not show.
 
 Not run on a real model or a real server:
@@ -419,7 +430,7 @@ Not run on a real model or a real server:
 - more than five targets in one sweep with version 2. With version 1 it was six.
 - a GGUF target that does not load. The look at the file before the run and the messages for the reason codes were run with
   `quick` only.
-- one build on several lines.
+- one build on several lines, `--seed` and `--temperature`.
 - anything on Linux or Windows, and a Python other than 3.9.6.
 
 The tests ran on macOS on 2026-12-22 with Python 3.9.6 and 3.12.13.

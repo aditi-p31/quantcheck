@@ -22,7 +22,7 @@ sys.path.insert(0, str(ROOT / "src"))
 import llm_quantcheck  # noqa: E402
 from llm_quantcheck import cli  # noqa: E402
 
-WHEEL_LIMIT = 250_000  # bytes. With quick, sweep, tools, card, the packs and the answers of the demo the wheel measures 234 kB.
+WHEEL_LIMIT = 270_000  # bytes. With quick, sweep, tools, report, card, the packs and the answers of the demo it measures 258 kB.
 SCRIPTS = "Scripts" if os.name == "nt" else "bin"
 EXE = ".exe" if os.name == "nt" else ""
 # Written out here on purpose, so a missing or stray file in pyproject.toml is noticed.
@@ -59,7 +59,8 @@ BUNDLED = [
     "smoke_suite_v1.json",
 ]
 MODULES = ["__init__.py", "__main__.py", "card.py", "cli.py", "demo.py", "doctor.py", "endpoint.py", "hub.py", "outcome.py",
-           "packs.py", "quick.py", "reasons.py", "short.py", "signs.py", "sweep.py", "tool_tasks.jsonl", "tools.py"]
+           "packs.py", "quick.py", "reasons.py", "repeats.py", "report.py", "short.py", "signs.py", "sweep.py", "tool_tasks.jsonl",
+           "tools.py"]
 PACK_FILES = ["format.jsonl", "packs.json", "smoke.jsonl"]
 DEMO_FILES = ["damaged.jsonl", "unchanged.jsonl"]
 GUIDES = [name + end for name in ("action", "card", "cli", "packs", "quick", "sweep") for end in (".md", "-reference.md")]
@@ -156,7 +157,7 @@ class WheelInstallTests(unittest.TestCase):
         with tarfile.open(self.sdist) as archive:
             packed = {n.partition("/")[2] for n in archive.getnames()}
         self.assertFalse([n for n in packed if n.startswith(("results", "tests", "action.yml", ".github"))])
-        self.assertLessEqual({*BUNDLED, "docs/ci.md", "docs/pypi.md", "docs/tools.md", *("docs/" + n for n in GUIDES),
+        self.assertLessEqual({*BUNDLED, "docs/ci.md", "docs/pypi.md", "docs/report.md", "docs/tools.md", *("docs/" + n for n in GUIDES),
                               *("src/llm_quantcheck/task_packs/" + n for n in PACK_FILES),
                               *("src/llm_quantcheck/demo_answers/" + n for n in DEMO_FILES)}, packed)
 
@@ -187,7 +188,8 @@ class WheelInstallTests(unittest.TestCase):
             self.assertEqual((data["decision"], data["n_pass"], data["n_tasks"]), ("review_required", 0, 15))
             self.assertIn("Self-test passed", run(self.command, "demo", "ci", cwd=self.empty))
             self.assertTrue(json.loads(run(self.command, "doctor", "--json", cwd=self.empty))["installed"])
-            for name in [*cli.COMMANDS, "card", "demo", "doctor", "endpoint", "fetch", "hub", "packs", "quick", "sweep", "tools"]:
+            for name in [*cli.COMMANDS, "card", "demo", "doctor", "endpoint", "fetch", "hub", "packs", "quick", "report", "sweep",
+                         "tools"]:
                 self.assertIn("usage: quantcheck", run(self.command, name, "--help", cwd=self.empty))
 
         visit()

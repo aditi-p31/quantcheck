@@ -16,7 +16,7 @@ import tempfile
 import weakref
 import xml.etree.ElementTree as ET
 
-from llm_quantcheck import __version__, card, cli, doctor, endpoint, packs, reasons, signs
+from llm_quantcheck import __version__, card, cli, doctor, endpoint, packs, reasons, repeats, signs
 
 SCHEMA = "quantcheck.summary.v1"
 MAX_TOKENS = 96  # docs/cli-reference.md, HTTP 500 for a repeated token: with 99 or less such an answer can still be scored
@@ -32,6 +32,9 @@ OURS = "a limit of quick and sweep, not of the text screen"
 NAMES_SHOWN = 20  # model names in one message
 VERSION_WAIT = 10  # seconds for llama-server --version
 AGAIN = "Run the same command again"  # how a line of quantcheck endpoint begins its advice
+MOST_REPEATS = 20
+FILE_SETTINGS = ("--seed and --temperature are only for a model on a server. The decode settings of a GGUF file belong to the text "
+                 "screen and stay fixed (temperature 0, seed 42). To change them, start llama-server -m FILE yourself and %s.")
 SCREEN_HELP = "Run quantcheck text --help for the options."  # a hint for another command than ours
 ENDPOINT = "quantcheck endpoint: "  # how its lines on stderr begin
 # Its lines that a run without any problem has too. The short screen leaves them out, and --details prints them.
@@ -183,6 +186,7 @@ def server_record(root, installed, suite, target, answers, record, options, plac
     args += ["--key-env=" + target["key_env"]] if target.get("key_env") else []
     args += ["--key-header=" + options["key_header"]] if target.get("key_env") and options["key_header"] else []
     args += [flag for flag in ("--no-seed", "--allow-http", "--strip-thinking") if options[flag[2:].replace("-", "_")]]
+    args += ["--%s=%s" % (name, options[name]) for name in ("seed", "temperature") if options[name] is not None]
     told = {"environment": about} if about else {}
     done = run(lambda: endpoint.main(args, root, installed, told), place, again, short)
     try:
@@ -377,10 +381,11 @@ def with_system_limit(row, minimum):
     row["result"] = "flagged" if row["gates_failed"] else "within_limits"
 
 
-def identity(kind, name, started, version):
+def identity(kind, name, started, version, repeat=None, times=None):
     """The line above a card. It says what was checked and when, which the card cannot say."""
-    return "%s: %s. %s with QuantCheck %s. This line is not part of the checked block." % (
+    return "%s: %s%s. %s with QuantCheck %s. This line is not part of the checked block." % (
         "Model file" if kind == "file" else "Model asked for", shown(name) or card.NO_NAME,
+        ", repeat %d of %d" % (repeat, times) if repeat else "",
         "Run started %s" % started if started else "The start of the run was not saved. Made",
         version or "of an unknown version")
 
@@ -507,16 +512,21 @@ def junit(suite, targets, include):
             found = failed.get(number)
             if not found:
                 continue
-            blocks = "below_minimum" in target["gates_failed"] or (
-                "new_failure" in target["gates_failed"] and found["newly_failed"])
+            # With repeats, a failed task counts for a limit on the count only if it failed in a repeat that broke this limit.
+            gates = target["gates_failed"] if "repeats" not in target else [
+                gate for run in target["repeats"] if run["repeat"] in found["failed_in"] for gate in run["gates_failed"]]
+            blocks = "below_minimum" in gates or ("new_failure" in target["gates_failed"] and found["newly_failed"])
             message = ", ".join(found["codes"]) + (" (newly failed)" if found["newly_failed"] else "")
-            if not blocks and SYSTEM_GATE in target["gates_failed"] and suite.tasks[number - 1]["system"] is not None:
+            if not blocks and SYSTEM_GATE in gates and suite.tasks[number - 1]["system"] is not None:
                 blocks, message = True, message + " (counts for --min-system-passed, %s)" % OURS
+            message += ", " + repeats.failed_words(found) if "repeats" in target else ""
             entry = ET.SubElement(case, "failure" if blocks else "skipped", type=found["codes"][0], message=message if blocks
                                   else "failed outside the limits of this run: " + message)
             text = WRITTEN + ", ".join(found["written_to_find"]) if found["written_to_find"] else ""
             if include:
-                text += "\nprompt: %s\nanswer: %s" % (found["prompt"], found["answer"])
+                text += "\nprompt: %s" % found["prompt"]
+                text += "".join("\nanswer of repeat %d: %s" % (a["repeat"], a["answer"]) for a in found["answers"]) \
+                    if "answers" in found else "\nanswer: %s" % found["answer"]
             entry.text = clean(text)
             counts["failures" if blocks else "skipped"] += 1
         part.set("tests", str(total + counts["errors"]))
@@ -539,8 +549,17 @@ def results(args, command, suite, minimum, baseline, targets, code, times=(None,
     if args.json:
         data = summary(command, suite, minimum, baseline, targets, code, args.include_answers, args.min_system_passed,
                        args.max_newly_failed or 0, times)
+        data.update(new_settings(args))
         found[args.json] = (json.dumps(data, indent=2) + "\n").encode("ascii")
     return found
+
+
+def new_settings(args):
+    """What --repeat, --seed and --temperature add to the JSON file. Without them nothing is added."""
+    if not repeats.given(args):
+        return {}
+    first = repeats.asked(args)
+    return {"repeat": args.repeat, "asked_with": dict(first, seeds=[repeats.seed_of(first, i + 1) for i in range(args.repeat)])}
 
 
 def replace(path, data):
@@ -591,6 +610,16 @@ def whole(text):
 whole.__name__ = "whole number"
 
 
+def repeat_count(text):
+    value = int(text) if re.fullmatch("[0-9]{1,2}", text) else 0
+    if not 1 <= value <= MOST_REPEATS:
+        raise ValueError
+    return value
+
+
+endpoint.KINDS["repeat_count"] = "a whole number from 1 to %d" % MOST_REPEATS
+
+
 def add_options(parser):
     parser.add_argument("--max-newly-failed", type=whole, metavar="N",
                         help="with --baseline: flag a run only if more than N tasks newly failed (default 0). This is " + OURS)
@@ -601,7 +630,9 @@ def add_options(parser):
                         help="limit for one answer (default %d). A model that reasons first can need far more" % MAX_TOKENS)
     parser.add_argument("--timeout", type=endpoint.positive(float), default=endpoint.TIMEOUT, metavar="SECONDS",
                         help="longest wait for one reply of a server (default %d)" % endpoint.TIMEOUT)
-    parser.add_argument("--no-seed", action="store_true", help="leave out the seed, for a server that refuses it")
+    parser.add_argument("--repeat", type=repeat_count, default=1, metavar="N",
+                        help="ask everything N times, from 1 to %d (default 1), and show which tasks change" % MOST_REPEATS)
+    endpoint.add_seed_options(parser)
     parser.add_argument("--allow-http", action="store_true",
                         help="allow http to another machine. The key and the prompts can then be read on the way")
     endpoint.add_server_options(parser)
@@ -615,7 +646,25 @@ def add_options(parser):
 
 def options_of(args):
     return {name: getattr(args, name) for name in (
-        "max_tokens", "timeout", "no_seed", "allow_http", "llama_bin", "key_header", "max_tokens_field", "strip_thinking")}
+        "max_tokens", "timeout", "no_seed", "allow_http", "llama_bin", "key_header", "max_tokens_field", "strip_thinking",
+        "seed", "temperature")}
+
+
+def options_of_repeat(args, repeat):
+    """The options for one repeat. At a temperature above 0 each repeat has its own seed."""
+    options = options_of(args)
+    if repeat and args.temperature and not args.no_seed:
+        options["seed"] = repeats.seed_of(repeats.asked(args), repeat)
+    return options
+
+
+def check_settings(args, files, server):
+    """Refuse --seed and --temperature for a GGUF file, and a last seed that is too large. "server" says how to go on."""
+    if files and (args.seed is not None or args.temperature is not None):
+        raise Stop(FILE_SETTINGS % server)
+    if (repeats.seed_of(repeats.asked(args), args.repeat) or 0) > endpoint.MAX_SEED:
+        raise Stop("--seed is too large for %d repeats. At a temperature above 0 each repeat has the next seed, and the last one "
+                   "must not be above %d." % (args.repeat, endpoint.MAX_SEED))
 
 
 def server_options(args):

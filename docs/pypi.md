@@ -42,6 +42,7 @@ my-model: 0 of 22 easy tasks passed. FLAGGED, at least 17 must pass.
 | Compare a GGUF file with its full-precision original | [`quantcheck compare`](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli.md#compare-a-quantized-file-with-its-original) |
 | Test a code model in Ollama | [`quantcheck screen`](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli-reference.md#code-screen) |
 | Stop a release when a new build is worse | the [GitHub Action](https://github.com/aditi-p31/quantcheck/blob/main/docs/action.md), or [GitLab and Jenkins](https://github.com/aditi-p31/quantcheck/blob/main/docs/ci.md) |
+| Show a result to people who do not read logs | [`quantcheck report`](https://github.com/aditi-p31/quantcheck/blob/main/docs/report.md) |
 | Show a result that others can check | [`quantcheck card`](https://github.com/aditi-p31/quantcheck/blob/main/docs/card.md) |
 
 `quantcheck --help` lists every command. `quantcheck doctor` shows what your machine still needs.

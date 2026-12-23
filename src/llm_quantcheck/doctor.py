@@ -30,6 +30,7 @@ NO_PIP_FIX = ('this Python has no pip. With uv, run uv tool install --force "llm
 
 # What a sub-command needs from you, or what this report did not try. The names of the rows come from cli.GROUPS.
 NEEDS = {"text --answers": "a task file and saved answers", "verify": "a saved code screen record", "card": "a saved result",
+         "report": "the folder of a quick run or of a sweep",
          "digests": "a file with saved digests", "convert-chat": "a task file and saved chat requests and replies",
          "check-exports": "QC_ settings, see its --help", "review": "QC_ settings, see its --help",
          "endpoint": "a task file and a running server. Give its address with --url",

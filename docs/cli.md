@@ -14,6 +14,7 @@ quantcheck demo
 | See if a model still calls tools properly | [`quantcheck tools`](tools.md) |
 | Ask a model your own questions | `quantcheck endpoint` |
 | Check answers that you saved | `quantcheck text` |
+| Make one page about a result, for people who do not read logs | [`quantcheck report`](report.md) |
 | Compare a quantized GGUF file with its original | `quantcheck compare` |
 | Test a code model in Ollama | `quantcheck screen` |
 | See what your machine still needs | `quantcheck doctor` |

@@ -268,7 +268,7 @@ program is on `PATH`. If it is missing, one line says so and what to do. The sec
 [command guide](cli-reference.md#files-on-the-hugging-face-hub) describes. The record then has the SHA-256 of the model file. A
 record of a server has none.
 
-These options are only for a server and are refused with `--gguf`: `--no-seed`, `--strip-thinking`, `--allow-http`, `--key-header`,
+These options are only for a server and are refused with `--gguf`: `--seed`, `--temperature`, `--no-seed`, `--strip-thinking`, `--allow-http`, `--key-header`,
 `--max-tokens-field` and `--timeout`.
 
 The file needs a chat template inside. A base model often has none. Then serve it with a template of your own and use
@@ -416,6 +416,14 @@ of `quantcheck endpoint`. In one of our runs Ollama 0.40.25 sent an error and no
 with a limit of 99 it sent the answer, which then counted as failed. Change the limit with `--max-tokens`. The
 [command guide](cli-reference.md#ask-a-running-server) says more about servers, settings and answers.
 
+`--seed N` and `--temperature T`, from 0 to 2, change what a server is asked. They do not work with `--gguf`, because the settings of
+a file stay fixed. Above temperature 0 `quick` has no default limit, because that limit comes from runs at temperature 0. The card
+then names both values.
+
+`--repeat N` asks everything N times, from 1 to 20. `--out-dir` then has a folder for each repeat, `repeat-1` and so on, and
+`repeats.json` with the limits. [The sweep reference](sweep-reference.md#ask-one-build-several-times) says how the limits hold and what
+equal repeats show.
+
 A model that reasons first can use up this limit before it writes any text. Then its answers are empty and its tasks fail,
 although the model may work. The output has a note in that case. See [Models that reason first](#models-that-reason-first).
 
@@ -441,6 +449,9 @@ model was qwen2.5-coder instruct Q4_K_M in two sizes.
 | 0.5b, unchanged, with `--strip-thinking`. The model sent no thinking block and no answer changed | Ollama 0.40.25 | 19 of 22 | 0 |
 | 0.5b, unchanged, with `--max-tokens-field max_completion_tokens`. The server accepted the field | Ollama 0.40.25 | 19 of 22 | 0 |
 
+On 2026-12-23 qwen2.5 1.5b instruct Q4_K_M was asked with `--repeat 3 --temperature 0.7` on the same runtime. 19 to 20 of 22 tasks
+passed, and one task changed its result. The page of `quantcheck report` was made from this folder.
+
 `--list` was run too. [The packs guide](packs-reference.md#real-runs) has all runs, also those of version 1, and their limits.
 
 The look at a model file before the run was run once on the same day, with `llama-server` of llama.cpp b10434. A Git LFS
@@ -454,6 +465,7 @@ Not run on a real model or a real server:
 - a file from the Hugging Face Hub (`hf:`), and any lower quantization level. `sweep` was run on levels made from the Q4_K_M
   file, see the packs guide.
 - a hosted server, and any server other than the two in the table.
+- `--seed`.
 - `--baseline`, `--max-newly-failed` and `--key-header`, and `--strip-thinking` on a model that sends a thinking block.
 - a file with an unknown GGUF version, a file without a chat template and a split GGUF file. The messages for the reason codes
   other than `server_failure`. A stopped run that is continued.

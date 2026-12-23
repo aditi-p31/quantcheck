@@ -28,7 +28,7 @@ except ImportError:  # Windows
     fcntl = None
     import msvcrt
 
-from llm_quantcheck import __version__, cli, doctor, signs
+from llm_quantcheck import __version__, card, cli, doctor, signs
 from llm_quantcheck.cli import note
 from llm_quantcheck.hub import Hub, NoRedirect, Retry, safe_repository
 
@@ -51,8 +51,12 @@ NOTICE = ("Answers from an endpoint. The model file was not seen and not verifie
           "Everything under requested was asked for, and a server can ignore it without saying so.")
 SCREEN_OPTIONS = ("baseline", "min_passed", "fail_on_regression", "save", "junit", "expect_model")
 SETTING_OPTIONS = {"tasks_sha256": "--tasks file", "url": "--url", "model": "--model", "max_tokens": "--max-tokens",
-                   "seed": "seed setting", "strip_thinking": "--strip-thinking setting",
+                   "seed": "seed setting", "temperature": "--temperature", "strip_thinking": "--strip-thinking setting",
                    "max_tokens_field": "--max-tokens-field"}
+MAX_SEED, MAX_TEMPERATURE = 2147483647, 2
+SEED_WORDS = "a whole number from 0 to %d" % MAX_SEED
+TEMPERATURE_WORDS = "a number from 0 to %d with at most two decimals" % MAX_TEMPERATURE
+KINDS = {"seed_number": SEED_WORDS, "temperature": TEMPERATURE_WORDS}  # what an option takes, for Parser.error
 TOKEN_FIELDS = ("max_tokens", "max_completion_tokens")  # the names that examples/text/from_chat.py accepts
 # Headers that the requests need for themselves.
 OWN_HEADERS = {"accept", "accept-encoding", "connection", "content-length", "content-type", "host", "transfer-encoding",
@@ -275,6 +279,8 @@ class Server:
     For another machine, a proxy from the environment is used as usual. collect() names it on stderr.
     """
 
+    temperature_given = False  # True if --temperature can be changed to cure a refusal
+
     def __init__(self, url, key, timeout, local, key_header=None):
         self.url, self.root = read_url(url)
         self.key, self.timeout, self.key_header = key, timeout, key_header
@@ -385,11 +391,13 @@ class Server:
                                  "/v1 is added to an address that does not end in a version.", change="target")
         body = exc.start
         named = [w for w in ("max_tokens", "temperature", "seed", "system", "context") if re.search(r"\b%s\b" % w, body)]
-        return EndpointError("the endpoint refused the request (HTTP %d).%s%s%s" % (
+        other = self.temperature_given and "temperature" in named
+        return EndpointError("the endpoint refused the request (HTTP %d).%s%s%s%s" % (
             exc.code, " Its message mentions %s." % ", ".join(named) if named else "",
             " Without a seed: --no-seed." if "seed" in named else "",
+            " Another temperature: --temperature." if other else "",
             " It asks for max_completion_tokens: --max-tokens-field max_completion_tokens."
-            if "max_completion_tokens" in body else ""), change=bool({"seed", "max_tokens"} & set(named))
+            if "max_completion_tokens" in body else ""), change=bool({"seed", "max_tokens"} & set(named)) or other
             or "max_completion_tokens" in body or "cause")
 
     def page(self, path, first):
@@ -1120,6 +1128,20 @@ def positive(kind):
     return read
 
 
+def seed_number(text):
+    if not re.fullmatch("[0-9]{1,10}", text) or int(text) > MAX_SEED:
+        raise ValueError
+    return int(text)
+
+
+def temperature(text):
+    """0 and 1 stay whole numbers, so that a run with --temperature 0 sends and saves what a run without it does."""
+    if not re.fullmatch(r"[0-9]\.[0-9]{1,2}|[0-9]", text) or float(text) > MAX_TEMPERATURE:
+        raise ValueError
+    value = float(text)
+    return int(value) if value == int(value) else value
+
+
 class Once(argparse.Action):
     """Like the text screen, never let a second value silently replace the first one."""
 
@@ -1141,6 +1163,8 @@ class Parser(argparse.ArgumentParser):
             message = "unknown arguments " + " ".join(re.findall(r"(?<!\S)--[a-z-]+", message))
         if "invalid choice" in message:
             message = re.sub(r"(?s)argument (\S+): invalid choice: .*", r"\1 has a value that it does not take", message)
+        for kind, words in KINDS.items():
+            message = re.sub(r"(?s)argument (\S+): invalid %s value: .*" % kind, r"\1 needs " + words, message)
         wrong = re.match(r"argument (-[a-z/-]+): (?:invalid ([a-z ]*number) value|ignored )", message)
         if wrong:  # argparse goes on with the value
             message = "%s %s" % (wrong.group(1), "needs a %s below 1000000" % wrong.group(2) if wrong.group(2)
@@ -1160,6 +1184,19 @@ def add_server_options(parser):
                              "answers is printed and saved")
 
 
+def add_seed_options(parser):
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--no-seed", action="store_true", help="leave out the seed, for a server that refuses it")
+    group.add_argument("--seed", type=seed_number, metavar="N",
+                       help="seed of each request to a server, %s (default 42)" % SEED_WORDS)
+    parser.add_argument("--temperature", type=temperature, metavar="T",
+                        help="temperature of each request to a server, %s (default 0)" % TEMPERATURE_WORDS)
+
+
+def asked_seed(args, default):
+    return None if args.no_seed else default if args.seed is None else args.seed
+
+
 def build_parser():
     parser = Parser(
         prog="quantcheck endpoint", allow_abbrev=False,
@@ -1177,7 +1214,7 @@ def build_parser():
     parser.add_argument("--key-env", metavar="NAME", help="name of the environment variable that holds the API key")
     parser.add_argument("--max-tokens", type=positive(int), default=128, help="limit for one answer (default 128). "
                         "A model that reasons first can need far more")
-    parser.add_argument("--no-seed", action="store_true", help="leave out the seed, for a server that refuses it")
+    add_seed_options(parser)
     parser.add_argument("--timeout", type=positive(float), default=TIMEOUT, metavar="SECONDS",
                         help="longest wait for the reply to one request (default %d)" % TIMEOUT)
     parser.add_argument("--allow-http", action="store_true",
@@ -1277,6 +1314,7 @@ def collect(args, root, installed, state):
     """Get every answer and write the answers file. Nothing is sent before all local checks have passed."""
     check_paths(args, root, installed)
     server, url, local = connect(root, args.url, args.key_env, args.timeout, args.allow_http, args.key_header)
+    server.temperature_given = args.temperature is not None
     scripts = Scripts(root, args.strip_thinking)
     if server.leaks([args.model, url, args.save_answers, args.key_header]):
         raise EndpointError("the key is part of another option. Give it only in the variable of --key-env.")
@@ -1300,8 +1338,8 @@ def collect(args, root, installed, state):
         reason = scripts.refuses(screen_args(own), tasks, tasks_hash, own.baseline)
     if reason:
         raise EndpointError("the text screen would refuse these options (%s)." % reason, change=True)
-    settings = {"tasks_sha256": tasks_hash, "url": url, "model": args.model, "temperature": 0,
-                "seed": None if args.no_seed else scripts.screen.DEFAULTS["seed"], "max_tokens": args.max_tokens,
+    settings = {"tasks_sha256": tasks_hash, "url": url, "model": args.model, "temperature": args.temperature or 0,
+                "seed": asked_seed(args, scripts.screen.DEFAULTS["seed"]), "max_tokens": args.max_tokens,
                 "stream": False}
     # Only what differs from the default is added, so that a run without these options saves what it always saved.
     settings.update({"strip_thinking": True} if args.strip_thinking else {})
@@ -1511,4 +1549,9 @@ def main(argv, root, installed, told=None):
     if code == 2:
         note("quantcheck endpoint: the text screen refused the saved answers or its options. The reason is on stdout. The "
              "answers are kept. Score them with quantcheck text --tasks TASKS --answers ANSWERS.")
+    elif told is None and args.save is not None and not card.is_standard(state["run"].settings):
+        run_file = os.path.abspath(args.save_answers) + ".run.json"
+        if not any(os.path.samefile(run_file, found) for found in card.run_files(args.save)):
+            note("quantcheck endpoint: the --save record has no place for the temperature and the seed. quantcheck card names them only if "
+                 "%s is in the folder of the record. Copy it there" % ascii(os.path.basename(run_file)))
     return code
