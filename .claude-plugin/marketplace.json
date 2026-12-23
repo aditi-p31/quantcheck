@@ -1,0 +1,27 @@
+{
+  "name": "aditi-p31-quantcheck",
+  "owner": {
+    "name": "Aditi Patodiya"
+  },
+  "description": "Check if a local or quantized LLM really works",
+  "plugins": [
+    {
+      "name": "quantcheck",
+      "source": "./skills",
+      "description": "Your coding agent checks if a local or quantized model works, and which build to use",
+      "homepage": "https://github.com/aditi-p31/quantcheck",
+      "license": "MIT",
+      "keywords": [
+        "llm",
+        "gguf",
+        "ollama",
+        "llama.cpp",
+        "quantization",
+        "tool-calling"
+      ],
+      "skills": [
+        "./"
+      ]
+    }
+  ]
+}

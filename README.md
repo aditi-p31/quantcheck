@@ -64,6 +64,8 @@ For other checks:
 
 `quantcheck doctor` shows what your machine still needs.
 
+**Do you use Claude Code, Codex, Cursor or another coding agent?** [Install the skill](https://github.com/aditi-p31/quantcheck/blob/main/docs/agent-skill.md) and just ask: "Is this model broken?"
+
 ## What you can find out
 
 - **Does this model work at all?** Broken builds repeat themselves, stop early or answer nonsense. QuantCheck fails every answer that is cut off, empty or against the rules you set.
