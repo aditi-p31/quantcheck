@@ -7,9 +7,7 @@ The [short guide](action.md) has the workflow to copy. This page has every input
 `review_required`. The card of a text check starts with the measured counts. The decision comes after them,
 with the limits from your inputs. It reads saved files only. It starts no model and downloads nothing.
 
-**Status.** GitHub has not run this action yet. The shell step of the action was run on macOS on 2026-12-21 with Python 3.9.6 and 3.12.13,
-with stand-ins for the files that GitHub provides. Linux and Windows are not tried until the workflow
-`test-action.yml` runs.
+The [GitHub Action tests](https://github.com/aditi-p31/quantcheck/actions/runs/51466927779) check saved text and code results on Linux, macOS and Windows. They cover passing runs, regressions and the review decision.
 
 ## A workflow to copy
 
@@ -28,7 +26,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: aditi-p31/quantcheck@v3.7.0
+      - uses: aditi-p31/quantcheck@v3.8.2
         with:
           check: text
           tasks: checks/tasks.jsonl
@@ -60,7 +58,7 @@ Use a checkout of the same commit as in your workflow. No install is needed:
 
 ```sh
 git clone https://github.com/aditi-p31/quantcheck ../quantcheck
-git -C ../quantcheck checkout v3.7.0
+git -C ../quantcheck checkout v3.8.2
 python3 ../quantcheck/harness/text_screen.py --tasks checks/tasks.jsonl --answers trusted-answers.jsonl \
     --save baseline.private.json
 ```
@@ -192,7 +190,7 @@ model server. The step `Start the model server` is yours: `sweep` starts no serv
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: aditi-p31/quantcheck
-          ref: v3.7.0
+          ref: v3.8.2
           path: quantcheck
           persist-credentials: false
       - run: python -m pip install ./quantcheck

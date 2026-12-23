@@ -2,7 +2,7 @@
 
 This action checks saved answers in your workflow. If too few are right, the step fails. The page of the job shows the result. The action starts no model and downloads nothing.
 
-This action is new. We tested its shell step on a Mac with stand-in files, not on GitHub yet.
+The [GitHub Action tests](https://github.com/aditi-p31/quantcheck/actions/runs/51466927779) check saved answers on Linux, macOS and Windows.
 
 Do you want to ask a running model? Use `quantcheck sweep` in a step of your own: [an example for GitHub](action-reference.md#quick-or-sweep-in-a-workflow-of-your-own), [one for GitLab and Jenkins](ci.md).
 
@@ -21,7 +21,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: aditi-p31/quantcheck@v3.7.0
+      - uses: aditi-p31/quantcheck@v3.8.2
         with:
           check: text
           tasks: checks/tasks.jsonl
@@ -29,7 +29,7 @@ jobs:
           min-passed: 14
 ```
 
-For a fixed copy, use the 40 digits of a commit in place of `v3.7.0`. The number 14 is an example. Choose yours before you see the results.
+For a fixed copy, use the 40 digits of a commit in place of `v3.8.2`. The number 14 is an example. Choose yours before you see the results.
 
 ## What you give it
 

@@ -395,8 +395,9 @@ class GuideTests(ShortCase):
             if name != "ci":
                 self.assertIn("(%s-reference.md)" % name, text)
         self.assertLess(len(self.read("README.md").split()), 700)
-        self.assertIn("We tested its shell step on a Mac with stand-in files, not on GitHub yet.", self.read("docs/action.md"))
-        self.assertIn("GitHub has not run this action yet.", self.read("docs/action-reference.md"))
+        for name in ("docs/action.md", "docs/action-reference.md"):
+            self.assertRegex(self.read(name), r"https://github\.com/aditi-p31/quantcheck/actions/runs/\d+")
+            self.assertIn("Linux, macOS and Windows", self.read(name))
         self.assertIn("Neither example was run on its system.", self.read("docs/ci.md"))
 
     def test_every_link_to_this_repository_works(self):
