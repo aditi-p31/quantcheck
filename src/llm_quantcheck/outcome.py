@@ -548,7 +548,7 @@ def check_system_minimum(value, suite):
 
 def listed_models(server):
     """The model names in the list of a server, or None if it gives no list."""
-    rows = server.page(server.url[:-len("/chat/completions")] + "/models").get("data")
+    rows = server.page(server.url[:-len("/chat/completions")] + "/models", first=False).get("data")
     if not isinstance(rows, list):
         return None
     names = [r["id"] for r in rows if isinstance(r, dict) and isinstance(r.get("id"), str) and r["id"].isprintable()]

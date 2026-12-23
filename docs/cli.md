@@ -115,6 +115,18 @@ of two things. If the run failed, the last line on stderr says why and stdout is
 saved answers or its options, its reason is on stdout, as with `quantcheck text`, and a line on stderr says so. To
 score the saved answers again, run `quantcheck text --tasks tasks.jsonl --answers answers.jsonl`.
 
+**Did the new model get worse?** Keep a record of the old one with `--save`, then give it to the new run as `--baseline`:
+
+```sh
+quantcheck endpoint --tasks tasks.jsonl --url http://127.0.0.1:8080/v1 --model old-model \
+    --save-answers old.jsonl --save old-record.json
+quantcheck endpoint --tasks tasks.jsonl --url http://127.0.0.1:8080/v1 --model new-model \
+    --save-answers new.jsonl --baseline old-record.json --fail-on-regression
+```
+
+The second command exits 1 if the new model fails a task that the old one passed. `newly_failed` in the result is the
+number of such tasks.
+
 `--baseline`, `--min-passed`, `--fail-on-regression`, `--save`, `--junit` and `--expect-model` are passed on to
 `quantcheck text`. The options are checked before the first request. An option that is given twice with different
 values is refused. `--expect-model` is also compared with the first reply, and the run stops there if the name
@@ -130,10 +142,16 @@ differs.
   replies and the facts on its own pages. The pages are read with GET requests, before and after the answers:
   `/v1/models` always, `/props` if the list names llama.cpp, `/version` if it names vLLM, else
   `/api/version` and, if that page exists, `/api/tags` of Ollama. If a page gives the path of the model
-  file, only the file name is kept. The model name itself is kept as you and the server write it, in the
+  file, the record and stderr show only its last part. A name of the form `OWNER/NAME` in the list of vLLM stays whole.
+  The same file name in another folder counts as another model file.
+  The model name itself is kept as you and the server write it, in the
   record, in the answers and on stderr. If that name is a path, the whole path is there. All these facts are
   reported by the server and not verified. An Ollama reply repeats the model name of the
   request, so there the digest says more than the name.
+- **A server that is not ready.** Before the first new answer, one of these pages can give HTTP 429 or 5xx, take
+  longer than 10 seconds or arrive cut. It is then asked for up to 4 times, with a pause of 2, 4 and 8 seconds. If that does
+  not help, the run stops and no task is sent. HTTP 501, a 4xx other than 429 and a page that is not JSON mean that the
+  server has no such page. A server that gives another 5xx for such a page every time cannot be used with this command.
 - **Your files are read once.** The tasks and the baseline are read before the first request. The checks, the hash in
   the record, the prompts and the score all use what was read then, and the score is about the answers as they were
   collected. If one of these files changes during the run, the result stays the same and a line on stderr names the file.
@@ -159,6 +177,8 @@ differs.
   the run. No task is skipped. After such a stop the same command can ask the task again, except in the two cases described
   below under "Ended without a text" and "HTTP 500 for a repeated token". If the new reply is good, the run goes on and
   its files do not show the first reply. This also holds for a missing text with the finish reason `stop` or `length`.
+  The model name and the system fingerprint are compared in such a reply too, if it is JSON and gives them. If one of
+  them has changed, the run stops as described below under "Stopped runs".
 - **Answers without a finish reason.** A server can end an answer and send its text with the finish reason
   `null` or with none. Such an answer never passes, also if its text is right. It is scored as `truncated`, and the
   task is not asked again. The cause can be the model or the server. This was seen on Ollama 0.32.6 with one
@@ -172,6 +192,11 @@ differs.
   `--baseline`, that task already counts as failed there. A later real failure of the task is then not a new failure,
   and `--fail-on-regression` does not stop for it. The run that writes the record with `--save` says so on stderr. The
   later run cannot tell. Make a new baseline record if the server and not the model was the cause.
+- **The same replies again.** A cache or a proxy can send the replies of the baseline a second time. If all answers are
+  byte for byte those behind `--baseline`, a line on stderr says so. If there is more than one reply id among them, no
+  server computed them again. With `--fail-on-regression` the run then exits 2 and is not scored. The answers stay saved. If
+  the server gives every reply the same id, or if there is only one task, this cannot be known, and the exit code stays as
+  it is.
 - **Ended without a text.** If a chat reply has no finish reason (`null` or none) and no text, there is nothing to
   score and the run stops. This also holds if the whole message is `null` or missing, if the text is `null` and the
   reply has only reasoning, or if the message holds something else that this command cannot score. A refusal, a tool
@@ -196,12 +221,14 @@ differs.
 - **Time limit.** The reply to one request must be complete after 300 seconds, however slowly the server sends
   its headers or its text. Change that with `--timeout`. Each new try has its own limit, and pauses do not count.
   Finding the address, connecting and the start of https count, but they are not cut short. If they alone
-  take longer than the limit, the run stops right after them.
+  take longer than the limit, the run stops right after them. If the system gives up a connection before that, the line on
+  stderr says that the host cannot be reached.
 - **Progress.** A line on stderr gives the number of tasks before the first request. After that, a line
   with the number of answers appears at most every 5 seconds, each time after an answer.
 - **Stopped runs.** Saved answers wait in `ANSWERS.partial`. Run the same command again to continue, unless stderr
   says that this is not possible. Answers that are already saved are not asked for again. The run is refused if the
-  tasks, the address, the model name or a setting differs. It stops if the model name or system fingerprint in the
+  tasks, the address, the model name or a setting differs, or if a saved line is damaged.
+  It stops if the model name or system fingerprint in the
   replies changes. If that happens after the run has saved an answer of its own, it cannot be continued, because another
   try would hide the change. If the first new reply of a continued run has another name, that reply is not saved, and the
   same command works again once the first server is back. The run also stops if the server's own pages, read before and
@@ -216,11 +243,21 @@ differs.
   after the next answer. The fact must then be back with the same value, or the run stops and that answer is not
   saved. The run can be continued once the server is as it was. If no task is left to ask, the fact must be there at
   once. If a change or a missing fact is found after the last answer, the answers can be mixed, and the `.partial`
-  file cannot be continued. It keeps a note of such a stop, and also of a name that changed during the run and of an
-  answer that ended without a text. If that note cannot be written, for example on a full disk, the file is removed with
-  its answers, a line on stderr says so, and the same command starts anew.
-  A second run with the same `ANSWERS` name is refused while the first one works. `ANSWERS`
-  itself appears only when every task has an answer.
+  file cannot be continued. A fact with another value counts at the first reading. Only a missing fact is read a second
+  time, 2 seconds later. The `.partial` file keeps a note of such a stop, and also of a name that changed during the run and
+  of an answer that ended without a text. If that note cannot be written, for example on a full disk, the file is emptied
+  and removed, and the same command starts anew. A line on stderr says what was done. If the file could be neither emptied
+  nor removed, delete it yourself and do not continue it.
+  A second run with the same `ANSWERS` name is refused while the first one works. If another program replaces or removes
+  the `.partial` file during the run, the run stops after the next answer and says that the answers are not saved. `ANSWERS`
+  itself appears only when every task has an answer. If a run is killed in this last step, the same command gives the
+  complete answers their name if they do not have it yet, sends no task and exits 2. Score them with `quantcheck text`. If
+  you have moved those files away and a `.partial` file is still there, a new run does not use its answers.
+- **Name and folder.** Before the first request the command writes a small file with the name of the record into a new
+  folder next to `ANSWERS`, and removes both. If that fails, for example because the name is too long, no task is sent.
+  `--save` and `--junit` are tried in the same way. They need a disk with hard links, which exFAT does not have. The answers
+  and the record do not need them. If the files cannot be written at the end, for example on a full disk, move the
+  `.partial` file to another folder, keep its name, and run the same command with `--save-answers` there.
 - **Address.** `/v1/chat/completions` is added to the address, or `/chat/completions` if it ends in
   `/v1` or another version. An address that ends in `/chat/completions` is used as it is.
 - **Key.** Put an API key in an environment variable and give the name of that variable with
@@ -303,7 +340,8 @@ are used again.
 path, size, SHA-256 and commit.
 
 - **What is checked.** The revision is resolved to a commit id first. If you give a full commit id, the Hub must
-  return the same one, or the command stops with exit 2 before it reads the list of files. Any other
+  return the same one, or the command stops with exit 2 before it reads the list of files. Every page of that list must
+  come from the same commit too, also after a redirect. Any other
   revision, also a shortened commit id, is a name, and the line on stderr shows the commit that it
   became. A download is kept only if its
   size and SHA-256 match the values that the Hub lists for that commit. The cached copy is hashed
@@ -327,9 +365,12 @@ path, size, SHA-256 and commit.
 - **Cache.** Files go to the folder in `QUANTCHECK_CACHE`, or to a cache folder for your user.
   `quantcheck doctor` shows the folder and its free space. Files stay there until you delete them.
   A file that was fetched before is not downloaded again. With a full commit id, no request is sent
-  at all. Do not use a folder that other people can write to. They could change a file and the
-  JSON file next to it.
-- **Stopped downloads.** Run the same command again. It continues where it stopped.
+  at all. If a file of yours is at the place of a cached file, it is not replaced. The command stops, names it and
+  downloads nothing. This holds for a file that is not the wanted one and has no usable JSON file next to it, and for a
+  place that a link leads out of the cache folder. Do not use a folder that other people can write to. They could change a
+  file and the JSON file next to it.
+- **Stopped downloads.** Run the same command again. It continues where it stopped. If the storage host sends something of
+  another length, such as a web page, the part that is already there is kept.
 - **Size.** A model over 10 GB is refused. Run `quantcheck fetch --max-size 20G hf:...` once, then
   use the same input in `compare` or `text`. 1 GB must stay free on the disk. If two inputs end at the
   same file, such as a branch and a commit, its space is counted once and it is downloaded once.

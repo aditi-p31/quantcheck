@@ -30,7 +30,7 @@ except ImportError:  # Windows
 
 from llm_quantcheck import __version__, cli, doctor, signs
 from llm_quantcheck.cli import note
-from llm_quantcheck.hub import Hub, NoRedirect, Retry
+from llm_quantcheck.hub import Hub, NoRedirect, Retry, safe_repository
 
 TIMEOUT = 300  # seconds for one answer. A server may load the model first
 PROBE_TIMEOUT = 10  # seconds for one page about the server
@@ -43,6 +43,9 @@ SCORED_AS = "length"  # what the screen gets for an answer without a finish reas
 KEY_LENGTH = 16  # a shorter key is a placeholder such as "EMPTY", which can be part of a normal reply
 SCHEMA = "quantcheck.endpoint.v1"
 HEAD = b'{"requested":{"max_tokens":'  # how every .partial file begins
+FINISHED = {"finished": True}  # the last line of a .partial file whose answers get their final name now
+FOLDER = "model_path_sha256"  # only compared, never shown: a folder can name a person
+REPLACED = "the .partial file was replaced or removed, and these answers are not saved."
 NOTICE = ("Answers from an endpoint. The model file was not seen and not verified. "
           "Everything under reported is what the server said about itself. "
           "Everything under requested was asked for, and a server can ignore it without saying so.")
@@ -84,6 +87,13 @@ class EndpointError(Exception):
     def __init__(self, message, again=True, change=False):
         super().__init__(message)
         self.again, self.change = again, change
+
+
+class Replaced(EndpointError):
+    """Another program replaced or removed the .partial file, so what this run writes has no name any more."""
+
+    def __init__(self):
+        super().__init__(REPLACED + " Start again with a new name for --save-answers.", again=False, change=True)
 
 
 class EndedWithoutText(EndpointError):
@@ -159,10 +169,49 @@ def text_or_none(value):
 
 
 def file_name(value):
-    """The last part of a local path. The folders can name a person. A Hub name such as OWNER/NAME stays whole."""
-    if isinstance(value, str) and (value.startswith(("/", "~", ".")) or "\\" in value):
+    """The last part of a local path in a model name. A Hub name such as OWNER/NAME stays whole."""
+    if isinstance(value, str) and (value.startswith(("/", "~", ".")) or "\\" in value or re.match("[A-Za-z]:/", value)):
         value = re.split(r"[/\\]", value.rstrip("/\\"))[-1]
     return text_or_none(value)
+
+
+def model_file(path, hub=False):
+    """The last part of a path, because its folders can name a person or a client. With hub=True OWNER/NAME stays whole.
+
+    The whole path goes along as a hash. Another folder is another file, also if the file name is the same.
+    """
+    if not isinstance(path, str) or not path:
+        return {}
+    name = path if hub and safe_repository(path) else re.split(r"[/\\]", path.rstrip("/\\"))[-1]
+    return {"model_file": name, FOLDER: hashlib.sha256(path.encode("utf-8", "surrogatepass")).hexdigest()}
+
+
+def public(facts):
+    return {k: v for k, v in facts.items() if k != FOLDER}
+
+
+def timed_out(exc):
+    """True if the time for a request has passed. With an error number it was the system that gave up the connection."""
+    reason = exc.reason if isinstance(exc, URLError) else exc
+    # socket.timeout before Python 3.10 is no TimeoutError
+    return (isinstance(reason, TimeoutError) or "timed out" in str(reason)) and getattr(reason, "errno", None) is None
+
+
+def write_all(file, data):
+    """Write to an open file at once. Nothing stays in a buffer that could still be written later."""
+    while data:
+        data = data[os.write(file, data):]
+    os.fsync(file)
+
+
+def check_place(option, path, write):
+    """Try the last step now, with the real name in a new folder beside it. Later it could fail after paid requests."""
+    try:
+        with tempfile.TemporaryDirectory(dir=os.path.dirname(path) or ".") as folder:
+            write(Path(folder, os.path.basename(path)), b"x")
+    except OSError as exc:
+        raise EndpointError("%s: a file with this name cannot be finished in this folder (%s). No task was sent. Give "
+                            "another name or folder." % (option, exc.strerror or type(exc).__name__), again=None, change=True) from None
 
 
 class Limit:
@@ -230,6 +279,7 @@ class Server:
         self.url, self.root = read_url(url)
         self.key, self.timeout, self.key_header = key, timeout, key_header
         self.host = urlsplit(self.url).hostname
+        self.reached = False  # True if the last request got a connection
         # A proxy from the environment must not get prompts that are meant for this machine.
         direct = [urllib.request.ProxyHandler({})] if local else []
         self.opener = urllib.request.build_opener(NoRedirect, LimitedHTTP, LimitedHTTPS, *direct)
@@ -254,6 +304,8 @@ class Server:
                 if request.limit.passed:
                     raise TimeoutError from None
                 raise
+            finally:
+                self.reached = request.limit.sock is not None
 
     def read(self, request, timeout, end):
         try:
@@ -305,16 +357,19 @@ class Server:
                 note("quantcheck endpoint: HTTP %d for %s. Asking again in %d s" % (exc.code, place, pause))
                 time.sleep(pause)
             except (OSError, http.client.HTTPException, ValueError) as exc:
-                reason = exc.reason if isinstance(exc, URLError) else exc
-                if isinstance(reason, TimeoutError) or "timed out" in str(reason):  # socket.timeout before Python 3.10
+                if timed_out(exc):
                     raise EndpointError("no complete answer to %s within %g seconds. A longer --timeout can help."
                                         % (place, self.timeout)) from None
                 if isinstance(exc, (http.client.HTTPException, ConnectionResetError)):
                     raise EndpointError("the connection was cut during the reply to %s." % place) from None
-                problem = Hub.unreachable(exc, "the host in --url")
-                raise EndpointError("cannot reach the host in --url (%s). Check that the server runs and that --url is "
-                                    "right." % type(reason).__name__ if isinstance(problem, Retry)
-                                    else str(problem)) from None
+                raise self.unreachable(exc) from None
+
+    @staticmethod
+    def unreachable(exc):
+        problem = Hub.unreachable(exc, "the host in --url")
+        return EndpointError("cannot reach the host in --url (%s). Check that the server runs and that --url is right."
+                             % type(exc.reason if isinstance(exc, URLError) else exc).__name__
+                             if isinstance(problem, Retry) else str(problem))
 
     def refusal(self, exc):
         """One line for an HTTP error. The body is not shown, because it can repeat the prompt or the key."""
@@ -337,26 +392,47 @@ class Server:
             if "max_completion_tokens" in body else ""), change=bool({"seed", "max_tokens"} & set(named))
             or "max_completion_tokens" in body or "cause")
 
-    def page(self, path):
-        """A JSON page of the server as an object, or {} if it has no such page. HTTP 429 and 503 are tried again."""
+    def page(self, path, first):
+        """A JSON page of the server as an object, or {} if it has no such page. HTTP 429 and 503 are tried again.
+
+        At the first reading of a run no failure that can pass counts as a missing page. Else the page would look like a
+        change when it works after the answers. So the run stops here if the failure does not pass.
+        """
         for attempt in range(1, TRIES + 1):
             try:
                 data = json.loads(self.send(path)[0].decode("utf-8"))
                 return data if isinstance(data, dict) else {}
             except HTTPError as exc:
                 exc.close()
-                if exc.code not in (429, 503) or attempt == TRIES:
+                # A server that knows no GET request at all says 501. That does not pass.
+                if exc.code not in (429, 503) and not (first and exc.code >= 500 and exc.code != 501):
                     return {}
-                pause = PAUSE * 2 ** (attempt - 1)  # llama-server says 503 on every page while it loads the model
-                note("quantcheck endpoint: HTTP %d for %s. Asking again in %d s" % (exc.code, urlsplit(path).path, pause))
-                time.sleep(pause)
-            except (EndpointError, OSError, http.client.HTTPException, ValueError, RecursionError):
+                failure, problem = exc, "HTTP %d" % exc.code
+            except (OSError, http.client.HTTPException) as exc:
+                if not first:
+                    return {}
+                if isinstance(exc, URLError) and not timed_out(exc):
+                    raise self.unreachable(exc) from None
+                failure, problem = exc, "no complete reply" if self.reached else "no connection"
+            except (EndpointError, ValueError, RecursionError):
                 return {}
+            if attempt == TRIES:
+                break
+            pause = PAUSE * 2 ** (attempt - 1)  # llama-server says 503 on every page while it loads the model
+            note("quantcheck endpoint: %s for %s. Asking again in %d s" % (problem, urlsplit(path).path, pause))
+            time.sleep(pause)
+        if not first:
+            return {}
+        if not self.reached:
+            raise self.unreachable(failure)
+        raise EndpointError("the server is not ready: %s for %s, %d times in a row. No task was sent. Try again when it is "
+                            "ready." % (problem, urlsplit(path).path, TRIES))
 
-    def facts(self, model):
+    def facts(self, model, first=False):
         """What the server says about itself. Only GET requests, and only pages that change nothing.
 
         The model list names the kind of server for llama.cpp and vLLM. Ollama is known by its version page.
+        first is True for the reading before the answers, see page().
         """
         def rows(page, name):
             found = page.get(name)
@@ -365,27 +441,27 @@ class Server:
         def inner(row, name):
             return row[name] if isinstance(row.get(name), dict) else {}
 
-        listed = rows(self.page(self.url[:-len("/chat/completions")] + "/models"), "data")
+        listed = rows(self.page(self.url[:-len("/chat/completions")] + "/models", first), "data")
         own = [r for r in listed if r.get("id") == model]
         kind = {r.get("owned_by") for r in listed if isinstance(r.get("owned_by"), str)}
         found = {}
         if kind == {"llamacpp"}:
             row = (own or (listed if len(listed) == 1 else [{}]))[0]
-            props, meta = self.page(self.root + "/props"), inner(row, "meta")
+            props, meta = self.page(self.root + "/props", first), inner(row, "meta")
             template = props.get("chat_template")
             found.update(software="llama.cpp", version=props.get("build_info"), model=row.get("id"),
-                         model_file=None if props.get("role") == "router" else file_name(props.get("model_path")),
+                         **({} if props.get("role") == "router" else model_file(props.get("model_path"))),
                          quantization=props.get("model_ftype") or meta.get("ftype"), size=meta.get("size"),
                          context_length=meta.get("n_ctx"))
             if isinstance(template, str) and template:
                 found["chat_template_sha256"] = hashlib.sha256(template.encode("utf-8", "replace")).hexdigest()
         elif "vllm" in kind:
             row = (own or [{}])[0]
-            found.update(software="vLLM", version=self.page(self.root + "/version").get("version"), model=row.get("id"),
-                         model_file=file_name(row.get("root")), context_length=row.get("max_model_len"))
+            found.update(software="vLLM", version=self.page(self.root + "/version", first).get("version"), model=row.get("id"),
+                         **model_file(row.get("root"), hub=True), context_length=row.get("max_model_len"))
         else:
-            version = self.page(self.root + "/api/version").get("version")
-            tags = self.page(self.root + "/api/tags") if version else {}
+            version = self.page(self.root + "/api/version", first).get("version")
+            tags = self.page(self.root + "/api/tags", first) if version else {}
             if isinstance(tags.get("models"), list):
                 own = [r for r in rows(tags, "models") if r.get("name") in (model, model + ":latest")]
                 first = (own or [{}])[0]
@@ -562,15 +638,16 @@ class Run:
         self.unconfirmed = False  # True while a fact that an earlier run read is missing
         self.environment = None  # only from quick
         self.added = False  # True once this run has saved an answer of its own
+        self.closed = False  # True once the run must not be continued, see close_off()
 
     def identity(self, row):
         return row["model"], row.get("system_fingerprint")
 
-    def check_names(self):
+    def check_names(self, finished=False):
         for path in (self.path, self.partial, self.record):
             if os.path.islink(path) or (os.path.lexists(path) and not os.path.isfile(path)):
                 raise EndpointError("--save-answers: a needed name is taken by a link or a folder.", again=False)
-        if os.path.exists(self.path):
+        if os.path.exists(self.path) and not finished:
             raise EndpointError("--save-answers: the file already exists. Give a new name, or score it with "
                                 "quantcheck text --tasks TASKS --answers ANSWERS.", again=False)
 
@@ -581,11 +658,12 @@ class Run:
         except FileNotFoundError:
             return False
 
+    flags = os.O_RDWR | os.O_APPEND | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+
     def open(self):
         """Open and lock the .partial file. Private from the start: the answers can hold what the prompts hold."""
-        flags = os.O_RDWR | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
         for _ in range(5):
-            stream = open(os.open(self.partial, flags, 0o600), "a+b")
+            stream = open(os.open(self.partial, self.flags | os.O_CREAT, 0o600), "a+b")
             try:
                 free = lock(stream.fileno())
             except BaseException:
@@ -602,33 +680,49 @@ class Run:
         raise EndpointError("another run is using this name for --save-answers. Wait for its end, or give a new name.",
                             again=False)
 
-    def close(self):
-        """Release the lock. The .partial file goes if it is empty or its answers have their final name."""
-        stream, windows, remove = self.stream, not fcntl, False
+    def close(self, drop=False):
+        """Release the lock. The .partial file goes if it is empty, with drop=True, or if its answers have their final name.
+
+        Returns True if this call has removed it.
+        """
+        stream, windows, remove, removed = self.stream, not fcntl, False, False
         if stream is None:
-            return
+            return False
         with contextlib.suppress(OSError):
-            remove = (self.done or not os.fstat(stream.fileno()).st_size) and self.is_current()
+            remove = (drop or self.done or not os.fstat(stream.fileno()).st_size) and self.is_current()
             if remove and not windows:
                 os.unlink(self.partial)
+                removed = True
         self.stream = None
         with contextlib.suppress(OSError):
             stream.close()
             if remove and windows:  # an open file cannot be removed there
                 os.unlink(self.partial)
+                removed = True
+        if self.done and os.path.lexists(self.partial):
+            note("quantcheck endpoint: the .partial file could not be removed. Its answers have their final name, so you can "
+                 "delete it")
+        return removed
 
     def load(self):
         """Read the answers of an earlier run that stopped. Refuse them if anything about the run differs.
 
         Nothing in the file is changed before it is known to come from this command.
         """
-        self.check_names()
+        self.check_names(finished=os.path.exists(self.partial))
         self.open()
-        self.check_names()  # another run may have finished in between
         self.stream.seek(0)
-        data = self.stream.read()
+        data, last = self.stream.read(), self.scripts.screen.canonical(FINISHED) + b"\n"
+        finished = data.endswith(last)
+        self.check_names(finished)  # another run may have finished in between
+        if finished:
+            data = data[:-len(last)]
         whole = data[:data.rfind(b"\n") + 1]  # the last run may have stopped while it wrote a line
         rows = []
+
+        def same(settings):  # as text, because 0 and False are equal in Python
+            return self.scripts.screen.canonical(settings) == self.scripts.screen.canonical(self.settings)
+
         try:
             if whole:
                 lines = whole.splitlines()
@@ -650,25 +744,34 @@ class Run:
                 rows, lines = ([x for x, row in zip(both, found) if row.keys() != {"server_facts"}]
                                for both in (found, lines[1:]))
                 by_id = {t["id"]: t for t in self.tasks}
-                if saved == self.settings:
+                if same(saved):
                     for row, line in zip(rows, lines):
                         self.scripts.check([by_id.pop(row["id"])], line + b"\n")
-                        mark = row["collected"].get("no_finish_reason")
-                        if mark and (row["finish_reason"], row["answer"]) != (
+                        mark = row["collected"].get("no_finish_reason", row)
+                        if mark is not row and (row["finish_reason"], row["answer"]) != (
                                 SCORED_AS, mark["choices"][0]["message"]["content"]):
                             raise ValueError
-            elif not (data.startswith(HEAD) or HEAD.startswith(data)):
+                        if not isinstance(row["model"], str) or self.identity(row) != self.identity(rows[0]):
+                            raise ValueError
+                    if finished and by_id:
+                        raise ValueError
+            elif finished or not (data.startswith(HEAD) or HEAD.startswith(data)):
                 raise ValueError
         except (ValueError, LookupError, TypeError, AttributeError, RecursionError):
             raise EndpointError("the .partial file is damaged or not from this command. It was not changed. Give a new name "
                                 "to --save-answers, or delete that file if you do not need it.", again=False, change=True) from None
-        for key in {**self.settings, **saved} if rows else ():
+        for key in [*self.settings, *(k for k in saved if k in SETTING_OPTIONS)] if rows or finished else ():
             if saved.get(key) != self.settings.get(key):
                 raise EndpointError("the .partial file holds answers for another %s. Use the same one to continue, or "
                                     "give a new name to --save-answers." % SETTING_OPTIONS.get(key, key), again=False,
                                     change=True)
+        if (rows or finished) and not same(saved):
+            raise EndpointError("the .partial file holds answers for other settings than those of this command. Give a new "
+                                "name to --save-answers.", again=False, change=True)
         self.rows = {r["id"]: r for r in rows}
-        self.check_record()
+        kept = self.check_record()
+        if finished:
+            self.settle(kept)
         if rows:
             self.head, self.resumed = {"server": facts, "started_utc": started}, True
         else:
@@ -707,23 +810,75 @@ class Run:
         return b"".join(self.scripts.screen.canonical(self.rows[t["id"]]) + b"\n" for t in self.tasks)
 
     def check_record(self):
-        """A .run.json file may exist only if a run stopped between writing it and naming these same answers."""
+        """A .run.json file may exist only if a run stopped between writing it and naming these same answers.
+
+        Returns True if it is there. An empty one is only its name, see place().
+        """
         if not os.path.exists(self.record):
-            return
-        screen = self.scripts.screen
+            return False
+        screen, whole = self.scripts.screen, len(self.rows) == len(self.tasks)
+        if whole and not os.path.getsize(self.record):
+            return False
         try:
             found = screen.parse(Path(self.record).read_text(encoding="utf-8"))
-            if (len(self.rows) == len(self.tasks) and found["schema"] == SCHEMA
-                    and found["answers_sha256"] == screen.sha(self.data())):
-                return
+            if whole and found["schema"] == SCHEMA and found["answers_sha256"] == screen.sha(self.data()):
+                return True
         except (ValueError, KeyError, RecursionError):
             pass
         raise EndpointError("--save-answers: a .run.json file with this name already exists. Give a new name.", again=False)
 
+    def named(self):
+        """True if the answers file is there and holds exactly these answers."""
+        with contextlib.suppress(OSError):
+            return Path(self.path).read_bytes() == self.data()
+        return False
+
+    def settle(self, kept):
+        """End a run that was stopped in its last step, see finish(). A new run must not begin with its answers.
+
+        Nobody can tell whether they had their name already and were moved since. If the record is still there, they get
+        their name now, and the score is left to the user.
+        """
+        self.done = self.named()
+        if kept and not self.done:
+            with contextlib.suppress(FileNotFoundError):
+                if not self.data().startswith(Path(self.path).read_bytes()):
+                    kept = False  # a file of the user
+                else:  # only its beginning was written, see place()
+                    os.unlink(self.path)
+            if kept:
+                self.place(self.path, self.data())
+                self.done = self.named()
+        if self.done:
+            raise EndpointError("the last run with this name was stopped in its last step. It had all %d answers, and they "
+                                "are in the file of --save-answers. No task was sent. Score them with quantcheck text "
+                                "--tasks TASKS --answers ANSWERS, or give a new name for a new run." % len(self.rows),
+                                again=False, change=True)
+        raise EndpointError("the .partial file is left from a run that had all its answers. Its other files were moved, "
+                            "changed or deleted since. A new run does not use these answers. Give a new name to "
+                            "--save-answers, or delete the .partial file.", again=False, change=True)
+
     def write(self, lines):
-        self.stream.write(b"".join(self.scripts.screen.canonical(line) + b"\n" for line in lines))
-        self.stream.flush()
-        os.fsync(self.stream.fileno())
+        write_all(self.stream.fileno(), b"".join(self.scripts.screen.canonical(line) + b"\n" for line in lines))
+        if not self.is_current():
+            raise Replaced
+
+    def place(self, path, data):
+        """Give the data its final name. A file that is already there stays, also one that appears at this moment."""
+        try:
+            return self.scripts.screen.write_once(Path(path), data)
+        except FileExistsError:
+            raise
+        except OSError:  # a disk without hard links, such as exFAT. Any other trouble comes back below
+            file = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        try:
+            write_all(file, data)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.close(file)
+                os.unlink(path)
+            raise
+        os.close(file)
 
     def known(self):
         """Every fact read so far. A resumed run can be the first to see one."""
@@ -738,9 +893,11 @@ class Run:
         known, begun = self.known(), self.head["server"]
         for key in sorted(known.keys() & facts.keys()):
             if known[key] != facts[key]:
+                if key == FOLDER:
+                    return "the server reported a model file in another folder since the run began. Its name is the same."
                 return "the server reported another %s since the run began: %s, then %s." % (
                     key.replace("_", " "), ascii(known[key]), ascii(facts[key]))
-        gone = sorted(known.keys() - facts.keys())
+        gone = sorted(public(known).keys() - facts.keys())
         for names, words in (([k for k in gone if k in begun], "did when the run began"),
                              ([k for k in gone if k not in begun and strict], "first reported when the run was continued")):
             if names:
@@ -750,14 +907,20 @@ class Run:
                 facts["software"])
         return None
 
-    def compare(self, read, strict):
+    def compare(self, read, strict, last=False):
         """The facts of the server now, and what is wrong with them or None."""
         facts = read()
         if self.head is None:
             self.head = {"server": facts, "started_utc": now()}
-        if self.changed(facts, strict):  # a page can fail once
-            time.sleep(PAUSE)
-            facts = read()
+        if self.changed(facts, strict) and not self.changed({**self.known(), **facts}, strict):
+            # Only facts are missing, and a page can fail once. A fact with another value is a change at once.
+            try:
+                time.sleep(PAUSE)
+                facts = read()
+            except KeyboardInterrupt:
+                if last:
+                    self.close_off({"server_changed": True})
+                raise
         return facts, self.changed(facts, strict)
 
     def confirm(self, read, place):
@@ -783,7 +946,7 @@ class Run:
         More facts of the same software are no change: llama-server as a router describes a model only once it is loaded.
         """
         strict = last or len(self.rows) == len(self.tasks)  # without a new answer, a missing fact does not come back
-        facts, problem = self.compare(read, strict)
+        facts, problem = self.compare(lambda: read(not last), strict, last)
         if problem and last:
             self.close_off({"server_changed": True})  # going back to the first server must not make these answers good
             raise EndpointError(problem + " The answers can be mixed. Start again with a new name for --save-answers.",
@@ -793,7 +956,7 @@ class Run:
                                 "start with a new name for --save-answers.", again=False)
         self.late = {k: v for k, v in facts.items() if k not in self.head["server"]}
         if not last:
-            gone = sorted(self.known().keys() - facts.keys())
+            gone = sorted(public(self.known()).keys() - facts.keys())
             if gone:
                 self.unconfirmed = True
                 note("quantcheck endpoint: not reported now, as at the start of the run: %s. This must be back with the same "
@@ -804,36 +967,95 @@ class Run:
                 self.write([{"server_facts": new}])
         return facts
 
-    def add(self, row, place, read):
-        first = next(iter(self.rows.values()), row)
-        if self.identity(first) != self.identity(row):
-            what = "model name" if first["model"] != row["model"] else "system fingerprint"
-            old, new = (r["model"] if what == "model name" else r.get("system_fingerprint") for r in (first, row))
+    def check_reply(self, reply, place):
+        """Compare the names in a reply before anything else is known about it. It may be one that cannot be used."""
+        if self.rows and isinstance(reply, dict):
+            names = zip((reply.get("model"), reply.get("system_fingerprint")), self.identity(next(iter(self.rows.values()))))
+            self.check_identity(tuple(new if isinstance(new, str) and new else old for new, old in names), place)
+
+    def check_identity(self, identity, place):
+        first = self.identity(next(iter(self.rows.values()))) if self.rows else identity
+        for what, old, new in zip(("model name", "system fingerprint"), first, identity):
+            if old == new:
+                continue
             if self.added:  # the server changed while it answered. Another try would hide that
                 self.close_off({"server_changed": True})
             raise EndpointError("the %s in the replies changed from %s to %s at %s. That answer was not saved. %s "
                                 "again with a new name for --save-answers." % (
-                                    what, ascii(old), ascii(new), place, "Start" if self.added else
+                                    what, ascii(old), ascii(new and new[:200]), place, "Start" if self.added else
                                     "Go back to the server as it was, or start"), again=False, change=True)
+
+    def add(self, row, place, read):
+        self.check_identity(self.identity(row), place)
         self.confirm(read, place)
         self.append(row)
         self.rows[row["id"]], self.added = row, True
 
+    def header(self):
+        return dict(self.head, schema=SCHEMA, requested=self.settings)
+
     def append(self, line):
         """Write one line to the .partial file. The first one gets the header before it."""
-        self.write(([] if self.rows else [dict(self.head, schema=SCHEMA, requested=self.settings)]) + [line])
+        self.write(([] if self.rows else [self.header()]) + [line])
 
     def close_off(self, line):
-        """Note in the .partial file why it cannot be continued. If the disk is full, leave no answers to continue with."""
+        """Note in the .partial file why it cannot be continued. If that fails, leave no answers to continue with."""
+        self.closed = True
         try:
-            self.append(line)
-        except OSError as exc:
-            self.done = True  # close() then removes the file
-            note("quantcheck endpoint: the reason below could not be noted in the .partial file (%s), so that file is "
-                 "removed with its answers" % (exc.strerror or type(exc).__name__))
+            try:
+                return self.append(line)
+            except Replaced:
+                note("quantcheck endpoint: " + REPLACED)
+                if self.take_copy():  # the same command would continue it
+                    self.append(line)
+                return
+        except (OSError, Replaced) as exc:
+            reason = getattr(exc, "strerror", None) or type(exc).__name__
+        emptied = False
+        with contextlib.suppress(OSError):
+            if os.fstat(self.stream.fileno()).st_nlink == 1:  # else its content has another name too, and stays
+                os.ftruncate(self.stream.fileno(), 0)
+                emptied = True
+        removed = self.close(drop=True)
+        note("quantcheck endpoint: the reason below could not be noted in the .partial file (%s), %s" % (
+            reason, "so that file is removed with its answers" if removed else
+            "so that file was emptied. It could not be removed" if emptied else
+            "and that file could not be emptied or removed. Delete it yourself, and do not continue it"))
+
+    def take_copy(self):
+        """True if the file that now has the name begins like the one of this run. It is then the open file."""
+        first = self.scripts.screen.canonical(self.header()) + b"\n" if self.rows else b""
+        with contextlib.suppress(OSError):
+            stream = open(os.open(self.partial, self.flags), "a+b")
+            stream.seek(0)
+            if lock(stream.fileno()) and stream.readline() == first:
+                self.stream.close()
+                self.stream = stream
+                return True
+            stream.close()
+        return False
+
+    def left(self):
+        """What a stop leaves, as text, and True if the same command can go on with it."""
+        if self.done:
+            return " The answers are saved but not scored. Score them with quantcheck text --tasks TASKS --answers " \
+                   "ANSWERS.", False
+        if self.closed:
+            return " The server may have changed, so this run cannot be continued. Start again with a new name for " \
+                   "--save-answers.", False
+        if not self.rows:
+            return "", True
+        with contextlib.suppress(OSError):
+            if self.is_current():
+                return " %d of %d answers are saved in the .partial file." % (len(self.rows), len(self.tasks)), True
+        return " But " + REPLACED, False
 
     def finish(self):
-        """Write the record and then the answers. The answers get their final name only here."""
+        """Write the record and then the answers. The answers get their final name only here.
+
+        Before that the .partial file is marked as finished. A stop right after this step would else leave a file that a
+        later run could continue. If the step fails, the mark goes again. See settle().
+        """
         screen, data = self.scripts.screen, self.data()
         try:
             self.scripts.check(self.tasks, data)
@@ -841,10 +1063,10 @@ class Run:
             raise EndpointError("the saved answers do not fit together (%s). Delete the .partial file and start again."
                                 % exc, again=False, change=True) from None
         model, fingerprint = self.identity(self.rows[self.tasks[0]["id"]])
-        reported = {"reply_model": model, "reply_system_fingerprint": fingerprint, "server": self.head["server"]}
-        if self.late:
+        reported = {"reply_model": model, "reply_system_fingerprint": fingerprint, "server": public(self.head["server"])}
+        if public(self.late):
             # All facts missing before the first answer. A continued run can have read some before its last answer.
-            reported["server_only_at_the_end"] = self.late
+            reported["server_only_at_the_end"] = public(self.late)
         record = {"schema": SCHEMA, "artifact_verified": False, "notice": NOTICE, "quantcheck": __version__,
                   "requested": self.settings, "answers": len(self.tasks), "answers_sha256": screen.sha(data),
                   "reported": reported, "started_utc": self.head["started_utc"], "finished_utc": now(),
@@ -867,12 +1089,20 @@ class Run:
         self.check_record()
         if os.path.exists(self.record):  # about these same answers, see check_record
             os.unlink(self.record)
-        screen.write_once(Path(self.record), (json.dumps(record, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+        self.place(self.record, (json.dumps(record, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+        size = os.fstat(self.stream.fileno()).st_size
         try:
-            screen.write_once(Path(self.path), data)
-        except OSError:
-            os.unlink(self.record)  # written two lines above
-            raise
+            self.write([FINISHED])
+            self.place(self.path, data)
+        except BaseException as exc:
+            self.done = self.named()
+            if not self.done:
+                with contextlib.suppress(OSError):
+                    os.ftruncate(self.stream.fileno(), size)
+                    if isinstance(exc, (OSError, EndpointError)):
+                        os.unlink(self.record)  # written a few lines above
+            if not self.done or not isinstance(exc, OSError):
+                raise
         self.done = True
 
 
@@ -979,6 +1209,8 @@ def check_paths(args, root, installed):
     places = [os.path.realpath(p) for p in (*outputs, answers + ".partial", answers + ".run.json")]
     if len(set(places)) != len(places):
         raise EndpointError("two outputs have the same name.")
+    if not os.path.basename(answers):
+        raise EndpointError("--save-answers needs a file name.")
     options = ["--tasks", args.tasks]
     for name in ("baseline", "save", "junit"):
         if getattr(args, name) is not None:
@@ -1081,6 +1313,10 @@ def collect(args, root, installed, state):
 
     for row in run.rows.values():
         check_name(row)
+    check_place("--save-answers", run.record, run.place)  # the longer one of the two names
+    for name in ("save", "junit"):
+        if getattr(args, name) is not None:  # the screen writes these files. It needs a disk with hard links
+            check_place("--" + name, getattr(args, name), scripts.screen.write_once)
     if run.resumed:
         note("quantcheck endpoint: continuing, %d of %d answers are already saved" % (len(run.rows), len(tasks)))
     if not local:
@@ -1092,8 +1328,8 @@ def collect(args, root, installed, state):
     note("quantcheck endpoint: asking %s for %d answers, one at a time, up to %g s for each"
          % (urlsplit(url).netloc, len(tasks) - len(run.rows), args.timeout))
 
-    def read():
-        return server.facts(args.model)
+    def read(first=False):
+        return server.facts(args.model, first)
 
     facts = run.same_server(read)
     if facts.get("remote_host"):
@@ -1110,7 +1346,7 @@ def collect(args, root, installed, state):
         payload["messages"] = ([{"role": "system", "content": task["system"]}] if task["system"] is not None else []) + [
             {"role": "user", "content": task["prompt"]}]
         try:
-            row = read_reply(server, scripts, task, payload, place)
+            row = read_reply(server, scripts, task, payload, place, run.check_reply)
         except EndedWithoutText:
             run.close_off({"ended_without_text": number})
             raise
@@ -1124,14 +1360,15 @@ def collect(args, root, installed, state):
     run.finish()
     inputs["save_answers"] = run.data()  # scored as collected, also if another program changes the file now
     reported = run.rows[tasks[0]["id"]]["model"]
-    shown = {"model": reported, **{k: v for k, v in run.head["server"].items() if k != "model"}}
+    shown = {"model": reported, **{k: v for k, v in public(run.head["server"]).items() if k != "model"}}
     if reported != args.model:
         note("quantcheck endpoint: asked for model %s, the replies name %s" % (ascii(args.model), ascii(reported)))
     note("quantcheck endpoint: reported by the server, not verified: " + " ".join(
         "%s=%s" % (k, ascii(v) if isinstance(v, str) else v) for k, v in shown.items()))
     before = run.first.keys() | run.seen.keys()  # a continued run read these before its last answer
-    for names, words in ((run.late.keys() - before, "reported only after the answers"),
-                         (run.late.keys() & before, "first reported when the run was continued, after a part of the answers")):
+    late = public(run.late).keys()
+    for names, words in ((late - before, "reported only after the answers"),
+                         (late & before, "first reported when the run was continued, after a part of the answers")):
         if names:
             note("quantcheck endpoint: %s: %s" % (words, ", ".join(sorted(names)).replace("_", " ")))
     if args.strip_thinking:
@@ -1153,9 +1390,23 @@ def collect(args, root, installed, state):
         note("quantcheck endpoint: the server reported no number of completion tokens in %d of %d answers: task %s. Nothing "
              "shows whether it kept the limit of %d" % (len(unknown), len(tasks), numbered(unknown), args.max_tokens))
     note("quantcheck endpoint: answers saved: %d. The model file behind the endpoint was not checked" % len(tasks))
+    if args.baseline is not None:
+        source = scripts.screen.parse(inputs["baseline"].decode("utf-8"))["source"]
+        if source.get("answers_sha256") == scripts.screen.sha(inputs["save_answers"]):
+            words = "all answers are byte for byte those behind --baseline"
+            # A server can give every reply the same id. A second id shows that these are the old replies. Not all ids have to
+            # differ, because older Ollama versions pick them from only 999 numbers.
+            if len({row["response_id"] for row in run.rows.values()}) > 1:
+                words += ", with the same reply ids, so no server computed them again. A cache or a proxy can do that"
+                if args.fail_on_regression:
+                    raise EndpointError(words + ". The answers are saved but not scored, because with --fail-on-regression "
+                                        "this comparison would test nothing.", again=False, change=True)
+            else:
+                words += ". There is only one reply id, so nothing shows whether they were computed again"
+            note("quantcheck endpoint: " + words)
 
 
-def read_reply(server, scripts, task, payload, place):
+def read_reply(server, scripts, task, payload, place, check):
     body, kind = server.ask(payload, place)
     if "event-stream" in kind.lower() or body.lstrip().startswith(b"data:"):
         raise EndpointError("the endpoint sent a streamed reply to %s, although none was asked for." % place, again=None)
@@ -1169,8 +1420,9 @@ def read_reply(server, scripts, task, payload, place):
     except (ValueError, RecursionError):
         raise EndpointError("the reply to %s cannot be read as JSON. It may be cut." % place) from None
     reason = ended_without_text(reply)
-    if reason:
+    if reason:  # this run cannot be continued, whatever names the reply gives
         raise EndedWithoutText("the reply to %s cannot be used: %s." % (place, reason))
+    check(reply, place)
     try:
         return scripts.row(task, payload, reply)
     except scripts.screen.Invalid as exc:
@@ -1211,11 +1463,8 @@ def main(argv, root, installed, told=None):
     # "inputs" is what this run has read, and "once" which of it can be read only once.
     state = {"inputs": {}, "once": set(), "environment": (told or {}).get("environment")}
 
-    def saved():
-        run = state.get("run")
-        if run is None or not run.rows:
-            return ""
-        return " %d of %d answers are saved in the .partial file." % (len(run.rows), len(run.tasks))
+    def left():
+        return state["run"].left() if "run" in state else ("", True)
 
     try:
         collect(args, root, installed, state)
@@ -1223,20 +1472,24 @@ def main(argv, root, installed, told=None):
         tell_changes(args, state)  # first, because the last line says why the run stopped
         if told is not None:
             told.update(change=exc.change, again=exc.again)
+        words, go_on = ("", False) if exc.again is False else left()
         # quick and sweep say themselves how to go on if a repeat alone does not help.
-        repeat = exc.again and not (told and exc.change)
-        again = " Run the same command again to continue." if repeat and saved() else ""
-        note("quantcheck endpoint: %s%s" % (exc, "" if exc.again is False else saved() + again))
+        repeat = exc.again and go_on and words and not (told and exc.change)
+        note("quantcheck endpoint: %s%s%s" % (exc, words, " Run the same command again to continue." if repeat else ""))
         return 2
     except OSError as exc:
         tell_changes(args, state)
         if told is not None:
             told["change"] = "cause"
-        note("quantcheck endpoint: cannot read or write a file (%s).%s" % (exc.strerror or type(exc).__name__, saved()))
+        words, go_on = left()
+        note("quantcheck endpoint: cannot read or write a file (%s).%s%s" % (
+            exc.strerror or type(exc).__name__, words, " If it cannot be finished here, move that file to another folder, "
+            "keep its name, and run the same command with --save-answers there." if words and go_on else ""))
         return 2
     except KeyboardInterrupt:
         tell_changes(args, state)
-        note("", "quantcheck endpoint: stopped.%s Run the same command again to continue." % saved())
+        words, go_on = left()
+        note("", "quantcheck endpoint: stopped.%s%s" % (words, " Run the same command again to continue." if go_on else ""))
         return 130
     finally:
         if "run" in state:

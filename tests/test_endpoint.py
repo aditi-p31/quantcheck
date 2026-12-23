@@ -430,6 +430,7 @@ class FailureTests(EndpointCase):
         live = self.work / "live.json"
         cases = [(["--min-passed", 9], "invalid_minimum"), (["--fail-on-regression"], "baseline_required"),
                  (["--baseline", self.work / "no.json"], "--baseline: file not found"),
+                 (["--baseline", self.tasks], "--baseline: this file is not a record. Give the file that an earlier run"),
                  (["--save", self.tasks], "--save: the target already exists"),
                  (["--save", self.answers], "two outputs have the same name"),
                  (["--junit", str(self.answers) + ".partial"], "two outputs have the same name"),
