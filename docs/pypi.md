@@ -61,11 +61,11 @@ my-model: 0 of 22 easy tasks passed. FLAGGED, at least 17 must pass.
 - The archive of the tool and the data: DOI [10.5281/zenodo.24211655](https://doi.org/10.5281/zenodo.24211655). Name the version
   that `quantcheck --version` prints. The archive can hold another version.
 
-`quantcheck quick`, `quantcheck sweep` and their questions are newer than the paper and are not evaluated in it.
+`quantcheck quick`, `quantcheck sweep`, `quantcheck tools` and their questions are newer than the paper and are not evaluated in it.
 
 ## Licence
 
-The code is under the MIT License. The questions of `quick` and `sweep` are not in the list of `LICENSE-DATA`, so they fall under
+The code is under the MIT License. The questions of `quick`, `sweep` and `tools` are not in the list of `LICENSE-DATA`, so they fall under
 the licence of the code. The files that `LICENSE-DATA` lists are under CC BY 4.0. One of them, `smoke_suite_v1.json` of the
 code screen, is in this package.
 

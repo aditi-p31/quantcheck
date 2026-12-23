@@ -1,6 +1,16 @@
 # Does this model still call tools properly?
 
-An agent needs a model that calls tools (functions). A quantized file or a wrong chat template can break this while normal answers still look fine. `quantcheck tools` asks 14 easy questions and shows what went wrong. You need [QuantCheck](cli.md) and a running model server, such as Ollama or llama.cpp. No tool is run.
+An agent needs a model that calls tools (functions). A smaller file or a wrong chat template can break this without any error. `quantcheck tools` asks 14 easy questions and shows what went wrong. Three models from Ollama's library, on one Mac:
+
+| Model | Right |
+|---|---|
+| `qwen2.5:1.5b-instruct-q4_K_M` | 12 of 14 |
+| `qwen2.5:1.5b-instruct-q2_K`, a smaller file of the same model | 4 of 14 |
+| `qwen2.5-coder:1.5b-instruct-q4_K_M` | 1 of 14, calls written as text |
+
+## Try it
+
+You need [QuantCheck](cli.md) and a running model server, such as Ollama or llama.cpp. No tool is run.
 
 ```sh
 quantcheck tools --list                # the models on your running server
@@ -28,7 +38,7 @@ Compare another build with this one:
   quantcheck tools --model OTHER-MODEL --baseline quantcheck-tools-TIME/tools.private.json
 ```
 
-Two questions need no tool, and two ask the model to use a tool result. They count too. There is no limit, unless you set one with `--min-passed N`.
+Two questions need no tool, and two are about using a tool result. Without `--min-passed N` there is no limit.
 
 ## Did the new build get worse?
 
@@ -73,4 +83,4 @@ The screen then shows only the ids of your tasks.
 
 For another server, add `--base-url URL`, and `--key-env NAME` if it needs a key. For CI, add `--json FILE` or `--junit FILE`. The file `tools.private.json` holds all questions and answers.
 
-**Tried so far, on one Mac:** `qwen2.5-coder:1.5b` with Ollama and with llama.cpp, and `qwen2.5-coder:0.5b` with Ollama. In all three runs only 1 of 14 was right, because the model wrote its calls as text. With a chat template that does not know tools, it made no call at all. No model with working tool calls was tried yet. The examples above come from a stand-in server.
+The examples above come from a stand-in server.
