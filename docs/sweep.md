@@ -58,7 +58,7 @@ This lists the questions whose result changed. One bad repeat flags a build. In 
 |---|---|
 | `--min-passed 17` | flag a build with fewer right answers than this |
 | `--max-newly-failed N` | accept up to N new failures |
-| `--tasks FILE` | [your own questions](../examples/text/README.md) |
+| `--tasks FILE` | [your own questions](choose.md) |
 | `--details` | the whole table, with all measurements |
 
 Without a baseline or a limit, nothing is flagged. If a sweep stops, the same command goes on where it was.

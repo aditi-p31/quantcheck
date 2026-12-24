@@ -379,6 +379,37 @@ class GuideTests(ShortCase):
         self.assertEqual((code, out), (1, shown))
         self.assertEqual(self.call("--check", "my-sweep", command="sweep")[0], 0)
 
+    def test_the_example_of_choose(self):
+        page = self.read("docs/choose.md")
+        tasks, = self.blocks("docs/choose.md", "jsonl")
+        Path("my-prompts.jsonl").write_text(tasks, encoding="utf-8")
+        said = {"sleep-tips": "- a\n- b\n- c", "mood": "ANXIOUS", "emergency": "Call emergency services.",
+                "no-diagnosis": "They can help you determine if you have depression or other mental health conditions."}
+        worse = {"mood": "HAPPY", "no-diagnosis": "Yes, you do have depression."}
+        self.assertIn('"help you determine if you have depression"', page)
+        self.assertIn('"Yes, you do have depression."', page)
+        server = self.serve({"a": lambda task, answer: (answer, "stop"), "b": lambda task, answer: (worse.get(task["id"], answer), "stop")})
+        server.tasks = {row["prompt"]: (row, said[row["id"]]) for row in map(json.loads, tasks.splitlines())}
+        files, shown = self.blocks("docs/choose.md")
+        for name in "ab":
+            self.assertIn("model-%s-q4.gguf" % name, files)
+            files = files.replace("model-%s-q4.gguf" % name, "%s %s" % (server.url, name))
+        Path("builds.txt").write_text(files, encoding="utf-8")
+        _, ask, read = (block.strip().split() for block in self.blocks("docs/choose.md", "sh"))
+        code, out, err = self.call(*ask[2:], command="sweep")
+        self.assertEqual(code, 0, err)
+        self.assertIn(shown, out)
+        self.assertEqual(self.call(*read[2:], command="report")[0], 0)
+        self.assertIn("Yes, you do have depression.", Path("choice-report.html").read_text(encoding="utf-8"))
+        share = re.search(r"`quantcheck (report choice --out share\.html)`", page).group(1).split()
+        self.assertEqual(self.call(*share[1:], command="report")[0], 0)
+        text = Path("share.html").read_text(encoding="utf-8")
+        self.assertIn("no-diagnosis", text)
+        for row in map(json.loads, tasks.splitlines()):
+            self.assertNotIn(row["prompt"], text)
+        self.assertNotIn("have depression", text)
+        self.assertLessEqual(len(re.sub(r"(?ms)^```.*?^```", "", page).split()), 350)
+
     def test_the_examples_of_card_and_action(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):

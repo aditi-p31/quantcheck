@@ -11,6 +11,7 @@ quantcheck demo
 |---|---|
 | See if a model works at all | [`quantcheck quick`](quick.md) |
 | Check several builds in one table | [`quantcheck sweep`](sweep.md) |
+| Choose between model files with your own prompts | [`sweep` and `report`](choose.md) |
 | See if a model still calls tools properly | [`quantcheck tools`](tools.md) |
 | Ask a model your own questions | `quantcheck endpoint` |
 | Check answers that you saved | `quantcheck text` |
