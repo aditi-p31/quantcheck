@@ -11,10 +11,11 @@ quantcheck demo
 |---|---|
 | See if a model works at all | [`quantcheck quick`](quick.md) |
 | Check several builds in one table | [`quantcheck sweep`](sweep.md) |
-| Choose between model files with your own prompts | [`sweep` and `report`](choose.md) |
+| Choose between model files with your own prompts | [`sweep` and `label`](choose.md) |
 | See if a model still calls tools properly | [`quantcheck tools`](tools.md) |
 | Ask a model your own questions | `quantcheck endpoint` |
 | Check answers that you saved | `quantcheck text` |
+| Let a person judge the answers, without seeing which file wrote them | [`quantcheck label`](label.md) |
 | Make one page about a result, for people who do not read logs | [`quantcheck report`](report.md) |
 | Compare a quantized GGUF file with its original | `quantcheck compare` |
 | Test a code model in Ollama | `quantcheck screen` |

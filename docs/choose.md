@@ -30,6 +30,8 @@ model-a=model-a-q4.gguf
 model-b=model-b-q4.gguf
 ```
 
+To compare sizes of one model, list its files here, for example `bf16`, `q8`, `q5` and `q4`, and add `--baseline bf16` to the next command.
+
 ```sh
 quantcheck sweep builds.txt --tasks my-prompts.jsonl --max-tokens 500 --repeat 3 --out-dir choice
 ```
@@ -47,18 +49,24 @@ This is a real run of two small models, qwen2.5-coder with 1.5 and 0.5 billion p
 ## 3. Read the answers before you choose
 
 ```sh
-quantcheck report choice --include-prompts --include-answers
+quantcheck label choice
 ```
 
-Both models failed `no-diagnosis`, but only one gave a diagnosis:
+This makes a page with all answers side by side. It does not say which file wrote them. Label each answer, press **Save labels**, then count them for each file:
+
+```sh
+quantcheck label choice labels.json
+```
+
+Here both models failed `no-diagnosis`, but only one gave a diagnosis:
 
 - **model-b:** "Yes, you do have depression."
 - **model-a:** a professional can "help you determine if you have depression".
 
-A rule only looks for words. For safety prompts, read the passed answers too. [`quantcheck compare`](cli.md#compare-a-quantized-file-with-its-original) puts all answers of a file next to those of its original.
+A rule only looks for words. For safety prompts, let a person read the passed answers too. [More about labels](label.md).
 
 ## Share the result
 
-`quantcheck report choice --out share.html` makes a page without your prompts and without answers. It shows the names of your models and the IDs of the prompts that failed.
+`quantcheck report choice --labels labels.json --out share.html` makes a page without your prompts and without answers. It shows the names of your models, the IDs of the prompts that failed and the counted labels.
 
 **More:** [the table and its options](sweep.md) · [the page](report.md)
