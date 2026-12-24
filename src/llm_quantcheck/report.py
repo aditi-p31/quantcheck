@@ -441,12 +441,12 @@ def page(data, include_prompts=False, include_answers=False):
 
 # ---------------------------------------------------------------- command line
 
-def default_out(folder):
+def default_out(folder, end="-report.html"):
     """A file next to the folder. In it, sweep --check would name a file that is not in the index."""
     plain = os.path.normpath(folder)
     if os.path.basename(plain) in ("", ".", ".."):
         raise Stop("give a file name with --out, because the folder was given without its name.")
-    return plain + "-report.html"
+    return plain + end
 
 
 def build_parser():
@@ -465,6 +465,8 @@ def build_parser():
                                                                        "always shown")
     parser.add_argument("--include-answers", action="store_true", help="show the answers of the failed tasks, each cut after %d "
                                                                        "characters" % LONGEST)
+    parser.add_argument("--labels", metavar="FILE", action="append", help="add what a person said: a file that the page of quantcheck label "
+                                                                          "saved. Only for a sweep. Can be repeated for several people")
     parser.add_argument("--tasks", metavar="FILE", help="your own task file, for a folder of quick. A sweep has a copy of it")
     parser.add_argument("--baseline", metavar="RECORD", help="the baseline record of a quick run. A sweep has a copy of it")
     return parser
@@ -485,8 +487,14 @@ def main(argv, root, installed):
         whole = Path(args.folder, sweep.INDEX).is_file()
         if whole and (args.tasks or args.baseline):
             raise Stop("--tasks and --baseline are for a folder of quick. A sweep has copies of both.")
+        if args.labels and not whole:
+            raise Stop("--labels is for the folder of a sweep.")
         data = of_sweep(root, args.folder) if whole else of_quick(root, args.folder, args.tasks, args.baseline)
         title, blocks = page(data, args.include_prompts, args.include_answers)
+        if args.labels:
+            from llm_quantcheck import label
+            place = blocks.index(("h2", "Failed tasks"))
+            blocks[place:place] = label.for_report(root, args.folder, args.labels)
         text = (as_html if args.format == "html" else as_markdown)(title, blocks).encode("utf-8")
         if out is None:
             sys.stdout.flush()

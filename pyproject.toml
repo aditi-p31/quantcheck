@@ -51,6 +51,7 @@ only-include = [
     "docs/ci.md",
     "docs/cli.md",
     "docs/cli-reference.md",
+    "docs/label.md",
     "docs/packs.md",
     "docs/packs-reference.md",
     "docs/pypi.md",

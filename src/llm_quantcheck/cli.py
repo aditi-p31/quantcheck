@@ -105,7 +105,7 @@ ALIASES = {"verify-run": "verify"}
 
 GROUPS = (
     ("No model needed", ("demo", "verify", "digests", "text", "convert-chat", "check-exports", "review", "card",
-                         "report", "doctor", "packs")),
+                         "report", "label", "doctor", "packs")),
     ("Running server or GGUF file with llama.cpp", ("quick", "sweep")),
     ("Needs a running model server", ("endpoint", "tools")),
     ("Files on the Hugging Face Hub", ("hub ls", "fetch")),
@@ -119,6 +119,7 @@ SUMMARIES = {
     "endpoint": "ask an OpenAI-compatible server your own tasks and check the answers",
     "fetch": "download GGUF files, verify them and print where they are",
     "hub ls": "list the GGUF files of a repository with their sizes",
+    "label": "read the answers of a sweep side by side, label them and count the labels",
     "packs": "list the bundled task files, or print the path of one",
     "quick": "check one model with --model NAME or --gguf FILE.gguf",
     "report": "write one page about the folder of a quick run or of a sweep",
@@ -543,6 +544,9 @@ def main(argv=None):
     if name == "report":
         from llm_quantcheck import report
         return report.main(args, root, installed)
+    if name == "label":
+        from llm_quantcheck import label
+        return label.main(args, root, installed)
     if name == "doctor":
         from llm_quantcheck import doctor
         return doctor.main(args, root, installed)

@@ -29,7 +29,8 @@ This is a real run of two builds of qwen2.5 1.5b, 4-bit and 2-bit. Below the res
 |---|---|
 | `--format markdown` | print the page as Markdown, for a ticket or a pull request |
 | `--out FILE` | another file name |
+| `--labels labels.json` | add what a person said, see [`label`](label.md) |
 | `--tasks FILE` | a `quick` run with your own questions |
 | `--baseline RECORD` | a `quick` run with a baseline |
 
-Exit code 0 means that the page was made, 1 that the folder was changed, and 2 that something cannot be used. The last line says why.
+Exit code 0 means the page was made, 1 the folder was changed, 2 something cannot be used.
