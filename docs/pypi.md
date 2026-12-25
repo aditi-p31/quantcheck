@@ -45,6 +45,7 @@ my-model: 0 of 22 easy tasks passed. FLAGGED, at least 17 must pass.
 | Test a code model in Ollama | [`quantcheck screen`](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli-reference.md#code-screen) |
 | Stop a release when a new build is worse | the [GitHub Action](https://github.com/aditi-p31/quantcheck/blob/main/docs/action.md), or [GitLab and Jenkins](https://github.com/aditi-p31/quantcheck/blob/main/docs/ci.md) |
 | Let a person judge the answers, without seeing which file wrote them | [`quantcheck label`](https://github.com/aditi-p31/quantcheck/blob/main/docs/label.md) |
+| See if a live translation keeps rewriting its text | [`quantcheck flicker`](https://github.com/aditi-p31/quantcheck/blob/main/docs/flicker.md) |
 | Show a result to people who do not read logs | [`quantcheck report`](https://github.com/aditi-p31/quantcheck/blob/main/docs/report.md) |
 | Show a result that others can check | [`quantcheck card`](https://github.com/aditi-p31/quantcheck/blob/main/docs/card.md) |
 

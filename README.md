@@ -29,13 +29,13 @@ pip install llm-quantcheck
 quantcheck demo
 ```
 
-You can also [explore the results in your browser](https://huggingface.co/spaces/aditiPatodiya/quantcheck).
+[Explore the results in your browser](https://huggingface.co/spaces/aditiPatodiya/quantcheck).
 
 <a name="quick-start-with-a-local-code-model"></a>
 
 ## Check your own model
 
-With a single file and llama.cpp installed, run `quantcheck quick --gguf FILE.gguf`. No reference model is needed.
+With one file and llama.cpp, run `quantcheck quick --gguf FILE.gguf`. No reference model is needed.
 
 For a running Ollama or llama.cpp server, run
 
@@ -53,13 +53,14 @@ my-model: 0 of 22 easy tasks passed. FLAGGED, at least 17 must pass.
   What color is a ripe banana? Answer ...     888888888888888...  wrong answer
 ```
 
-For other checks:
+Other checks:
 
 | You have | Use |
 |---|---|
 | Several builds of a model | [`quantcheck sweep`](https://github.com/aditi-p31/quantcheck/blob/main/docs/sweep.md), all in one table |
 | Several files and your own prompts | [Which file should I ship?](https://github.com/aditi-p31/quantcheck/blob/main/docs/choose.md) |
 | Answers that a person should judge | [`quantcheck label`](https://github.com/aditi-p31/quantcheck/blob/main/docs/label.md) |
+| Live captions or translation | [`quantcheck flicker`](https://github.com/aditi-p31/quantcheck/blob/main/docs/flicker.md) |
 | A model that calls tools, for example in an agent | [`quantcheck tools`](https://github.com/aditi-p31/quantcheck/blob/main/docs/tools.md) |
 | Your own questions for a running server | [`quantcheck endpoint`](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli.md#ask-a-running-server) |
 | A GGUF file and its full-precision original, on your disk or on Hugging Face | [`quantcheck compare`](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli.md#compare-a-quantized-file-with-its-original) |
@@ -78,13 +79,13 @@ For other checks:
 
 ## Found a broken model?
 
-First try the 4-bit version (`q4_K_M`) of the same model. If that one fails too, the model may simply be too weak for the task. In the study, all seven broken tags were small models at 2 or 3 bits, and for four of them the next size up was broken too.
+First try the 4-bit version (`q4_K_M`) of the same model. If that fails too, the model may be too weak for the task. In the study, all seven broken tags were small models at 2 or 3 bits, and for four of them the next size up was broken too.
 
 Then [tell us which one it was](https://github.com/aditi-p31/quantcheck/issues/new?template=screen.md), so others can avoid it.
 
 ## Good to know
 
-- **A pass is not a promise.** The checks are short. Test the model on your own task too.
+- **A pass is not a promise.** The checks are short. Test your own task too.
 - **`quantcheck screen` runs code that the model wrote.** Use a virtual machine or a container.
 - **Your prompts and answers stay on your computer,** unless the model you ask runs somewhere else.
 - **The name is `llm-quantcheck`.** The PyPI package named `quantcheck` is a different project.

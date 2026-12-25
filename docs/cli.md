@@ -16,6 +16,7 @@ quantcheck demo
 | Ask a model your own questions | `quantcheck endpoint` |
 | Check answers that you saved | `quantcheck text` |
 | Let a person judge the answers, without seeing which file wrote them | [`quantcheck label`](label.md) |
+| See if a live translation keeps rewriting its text | [`quantcheck flicker`](flicker.md) |
 | Make one page about a result, for people who do not read logs | [`quantcheck report`](report.md) |
 | Compare a quantized GGUF file with its original | `quantcheck compare` |
 | Test a code model in Ollama | `quantcheck screen` |

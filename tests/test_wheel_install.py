@@ -58,7 +58,7 @@ BUNDLED = [
     "rerun-2026-10/scripts/score_runs.py",
     "smoke_suite_v1.json",
 ]
-MODULES = ["__init__.py", "__main__.py", "card.py", "cli.py", "demo.py", "doctor.py", "endpoint.py", "hub.py", "label.py",
+MODULES = ["__init__.py", "__main__.py", "card.py", "cli.py", "demo.py", "doctor.py", "endpoint.py", "flicker.py", "hub.py", "label.py",
            "outcome.py", "packs.py", "quick.py", "reasons.py", "repeats.py", "report.py", "short.py", "signs.py", "sweep.py", "tool_tasks.jsonl",
            "tools.py"]
 PACK_FILES = ["format.jsonl", "packs.json", "smoke.jsonl"]
@@ -188,7 +188,7 @@ class WheelInstallTests(unittest.TestCase):
             self.assertEqual((data["decision"], data["n_pass"], data["n_tasks"]), ("review_required", 0, 15))
             self.assertIn("Self-test passed", run(self.command, "demo", "ci", cwd=self.empty))
             self.assertTrue(json.loads(run(self.command, "doctor", "--json", cwd=self.empty))["installed"])
-            for name in [*cli.COMMANDS, "card", "demo", "doctor", "endpoint", "fetch", "hub", "label", "packs", "quick", "report", "sweep",
+            for name in [*cli.COMMANDS, "card", "demo", "doctor", "endpoint", "fetch", "flicker", "hub", "label", "packs", "quick", "report", "sweep",
                          "tools"]:
                 self.assertIn("usage: quantcheck", run(self.command, name, "--help", cwd=self.empty))
 
