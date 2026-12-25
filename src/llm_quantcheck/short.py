@@ -4,11 +4,12 @@ Nothing here decides anything. Every count and every result comes from a row tha
 """
 import re
 import shlex
+import sys
 import textwrap
 import unicodedata
 from urllib.parse import urlsplit
 
-from llm_quantcheck import outcome, repeats
+from llm_quantcheck import outcome, packs, repeats
 
 WIDTH = 79  # columns of one line, but a path or a command is never broken
 QUESTION, ANSWER = 42, 18  # columns of the table
@@ -20,10 +21,11 @@ PROBLEMS = {
     "exact": "wrong answer", "raw_one_of": "wrong answer", "contains": "wrong answer", "bullet_count": "wrong list",
     "line_count": "wrong lines", "truncated": "cut off", "invalid_finish": "no normal end", "max_words": "too long",
     "excludes": "unwanted text"}
-KINDS = {"smoke": "easy tasks", "format": "format tasks"}
+KINDS = {"smoke": "easy tasks", "format": "format tasks", "translation": "translation tasks"}
 NOT_SHOWN = {
     "smoke": "These are easy tasks. Passing them does not mean that the model is good.",
-    "format": "These tasks are strict. Small models that work can fail them, so compare with a build that you trust."}
+    "format": "These tasks are strict. Small models that work can fail them, so compare with a build that you trust.",
+    "translation": "These checks cover specific words and formats. Read the translations for meaning, even if every task passes."}
 
 
 # ---------------------------------------------------------------- words
@@ -70,8 +72,51 @@ def plain(text):
     return unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
 
 
-def question(task, width=QUESTION):
-    """The question of a bundled task. If the task has a system message, that message is what the task is about."""
+def encodable(text):
+    """Can this terminal show the text without losing characters?"""
+    try:
+        text.encode(getattr(sys.stdout, "encoding", None) or "utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def quoted(pack, text, short_prompt=False):
+    """Keep translated text legible on capable terminals. Always escape control characters."""
+    if pack == "translation":
+        return repr(text) if encodable(text) else ascii(text)
+    return ascii(plain(text) if pack and short_prompt else text)
+
+
+class AnswerDisplay:
+    """Only for --show-answers. A subset keeps its private task numbers and its own baseline."""
+
+    def __init__(self, suite):
+        self.tasks = suite.tasks
+        self.pack = suite.pack
+        if self.pack is None and packs.is_translation_subset(suite.data):
+            self.pack = "translation"
+
+    def lines(self, found, runs=None, short_prompt=False):
+        index = found["number"] - 1
+        task = self.tasks[index]
+        lines = []
+        if self.pack == "translation" and task.get("system"):
+            lines.append("      system: " + quoted(self.pack, task["system"]))
+        lines.append("      prompt: " + quoted(self.pack, task["prompt"], short_prompt=short_prompt))
+        if runs is None:
+            lines.append("      answer: " + quoted(self.pack, found["answer"]))
+        else:
+            lines += ["      answer of repeat %d: %s" % (i, quoted(self.pack, runs[i - 1]["answers"][index]))
+                      for i in found["failed_in"]]
+        return lines
+
+
+def question(suite, number, width=QUESTION):
+    """Translation tasks can share a system message and source prefix. Identify each by its bundled ID."""
+    task = suite.tasks[number - 1]
+    if suite.pack == "translation":
+        return cut(task["id"], width)
     text = "System: " + task["system"] if task["system"] is not None else task["prompt"]
     return textwrap.shorten(plain(text), width, placeholder=" ...")
 
@@ -102,6 +147,8 @@ def headline(row, suite, minimum, compared, allowed):
         text += ", %d in the baseline" % (row["passed"] + new - row["recovered"])
     system, gates = row.get("minimum_system_passed"), row["gates_failed"]
     if minimum is None and not compared and system is None:
+        if suite.pack == "translation":
+            return text + ". No minimum was set."
         return text + ". No limit was given, so there is no result."
     parts = {}
     if minimum is not None:
@@ -141,8 +188,9 @@ def failed_table(suite, failures, texts, most):
     shown, first = new or failures, " that passed before" if new else ""
     if suite.pack:
         chosen = pick(shown, texts, most)
-        rows = [("Question" + first, "Answer", "Problem")] + [
-            (question(suite.tasks[f["number"] - 1]), answer(texts[f["number"] - 1], f["codes"]), problems(f["codes"])[0])
+        title = "Task" if suite.pack == "translation" else "Question"
+        rows = [(title + first, "Answer", "Problem")] + [
+            (question(suite, f["number"]), answer(texts[f["number"] - 1], f["codes"]), problems(f["codes"])[0])
             for f in chosen]
     else:
         chosen = shown[:ROWS]
@@ -158,12 +206,12 @@ def failed_table(suite, failures, texts, most):
 
 def full_list(suite, failures):
     """--show-answers: every failed task with its prompt and its whole answer."""
+    display = AnswerDisplay(suite)
     lines = []
     for found in sorted(failures, key=lambda f: (not f["newly_failed"], f["number"])):
-        lines += ["  %s: %s%s" % (found["task"], ", ".join(problems(found["codes"])),
-                                  " (passed in the baseline)" if found["newly_failed"] else ""),
-                  "      prompt: " + ascii(plain(found["prompt"]) if suite.pack else found["prompt"]),
-                  "      answer: " + ascii(found["answer"])]
+        lines.append("  %s: %s%s" % (found["task"], ", ".join(problems(found["codes"])),
+                                     " (passed in the baseline)" if found["newly_failed"] else ""))
+        lines += display.lines(found, short_prompt=True)
     return lines
 
 
@@ -258,7 +306,7 @@ def quick_lines(suite, row, failures, texts, minimum, args, advice, unexplained,
     flagged, compared = bool(row["gates_failed"]), args.baseline is not None
     limited = minimum is not None or compared or args.min_system_passed is not None
     lines = [headline(row, suite, minimum, compared, args.max_newly_failed)]
-    if not flagged:
+    if not flagged or suite.pack == "translation":
         lines += wrapped(NOT_SHOWN.get(suite.pack, "The result says nothing beyond your own tasks."))
     lines += settings_lines(args)
     if failures:
@@ -267,7 +315,7 @@ def quick_lines(suite, row, failures, texts, minimum, args, advice, unexplained,
     signs, helps = sign_lines(row, outcome.no_text(failures, unexplained), args.max_tokens, advice,
                               args.min_system_passed)
     lines += ["", *signs] if signs else []
-    if flagged and not compared and not helps and suite.pack:
+    if flagged and not compared and not helps and suite.pack and suite.pack != "translation":
         lines += ["", "Next: check a larger build of this model. If that one passes, suspect this one."]
     if compared and flagged:
         lines += ["", "Next: read the failed answers before you reject this build."]
@@ -286,7 +334,7 @@ def repeat_lines(suite, runs, row, failures, minimum, args, advice, folder):
     """The screen of quick --repeat. "row" and "failures" are those of all repeats, and "runs" has each repeat."""
     times, compared = len(runs), args.baseline is not None
     lines = [headline(row, suite, minimum, compared, args.max_newly_failed)]
-    if not row["gates_failed"]:
+    if not row["gates_failed"] or suite.pack == "translation":
         lines += wrapped(NOT_SHOWN.get(suite.pack, "The result says nothing beyond your own tasks."))
     lines += settings_lines(args, times)
     limited = minimum is not None or compared or args.min_system_passed is not None
@@ -294,15 +342,17 @@ def repeat_lines(suite, runs, row, failures, minimum, args, advice, folder):
     if failures:
         shown = failures if args.show_answers else failures[:ROWS]
         width = QUESTION if suite.pack else 0
-        rows = [("Question" if suite.pack else "Task", "Failed in", "Problem")] + [
-            (question(suite.tasks[f["number"] - 1], width) if suite.pack else f["task"],
+        title = "Question" if suite.pack and suite.pack != "translation" else "Task"
+        rows = [(title, "Failed in", "Problem")] + [
+            (question(suite, f["number"], width) if suite.pack else f["task"],
              "%d of %d repeats" % (len(f["failed_in"]), f["of"]), ", ".join(problems(f["codes"])[:1] if suite.pack else problems(f["codes"])))
             for f in shown]
         lines += ["", *table(rows), *(["  and %d more" % (len(failures) - len(shown))] if len(failures) > len(shown) else [])]
-        for found in shown if args.show_answers else ():
-            prompt = suite.tasks[found["number"] - 1]["prompt"]
-            lines += ["  %s:" % found["task"], "      prompt: " + ascii(plain(prompt) if suite.pack else prompt)]
-            lines += ["      answer of repeat %d: %s" % (i, ascii(runs[i - 1]["answers"][found["number"] - 1])) for i in found["failed_in"]]
+        if args.show_answers:
+            display = AnswerDisplay(suite)
+            for found in shown:
+                lines.append("  %s:" % found["task"])
+                lines += display.lines(found, runs, short_prompt=True)
     lines += ["", *wrapped("Changed between the repeats: " + repeats.changed_words(row))]
     said = {}  # the repeats with the same signs share one text
     for number, run in enumerate(runs, 1):
@@ -357,7 +407,7 @@ def sweep_lines(suite, rows, failed, options, settings=()):
         shown = new or failures
         more, start = len(shown) - ROWS, "%s %s: " % (row["label"], "newly failed" if new else "failed")
         if suite.pack and len(shown) <= FEW:
-            names += [start + question(suite.tasks[f["number"] - 1], max(QUESTION, WIDTH - len(start))) for f in shown]
+            names += [start + question(suite, f["number"], max(QUESTION, WIDTH - len(start))) for f in shown]
         else:
             names += wrapped("%s%s%s" % (start, ", ".join(f["task"] for f in shown[:ROWS]),
                                          " and %d more" % more if more > 0 else ""))

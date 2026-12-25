@@ -12,7 +12,13 @@
   "copying": "a short text is not copied as it is",
   "json_shape": "the answer is not the JSON that was asked for",
   "list_shape": "the answer does not have the lines or items that were asked for",
-  "extra_text": "there is text around the answer, such as a greeting, a code fence or a period"
+  "extra_text": "there is text around the answer, such as a greeting, a code fence or a period",
+  "translation-partial": "a caption invents a listed detail before the source mentions it or loses a required term",
+  "translation-entity": "a specified name, identifier or contact changes or disappears",
+  "translation-number": "a required literal value such as an amount, date or time changes or disappears",
+  "translation-polarity": "a positive or negative status maps to the wrong controlled label",
+  "translation-format": "the translation breaks a required placeholder, markup, line break, link or JSON structure",
+  "translation-glossary": "the answer drops a required term or uses a listed alternative"
  },
  "packs": {
   "smoke": {
@@ -165,6 +171,108 @@
     "system-letter": [
      "system_ignored",
      "extra_text"
+    ]
+   }
+  },
+  "translation": {
+   "title": "do short translations preserve specified details",
+   "version": 1,
+   "default_min_passed": null,
+   "evidence": [
+    "On one Apple M2 CPU with llama.cpp b12138, two passes of Q4_K_M files gave 23 of 30 for Qwen2.5 3B Instruct, 25 for Qwen3 4B with thinking off and 27 for Qwen2.5 7B Instruct.",
+    "The three models passed all three English to Chinese caption checks while changing earlier text at both updates. Read the actual answers and add cases from your language pair."
+   ],
+   "does_not_show": "overall translation quality, live caption behavior, or whether quantization caused a change. A paraphrase may fail and a wrong fact may pass",
+   "tasks": {
+    "partial-zh-1": [
+     "translation-partial"
+    ],
+    "partial-zh-2": [
+     "translation-partial"
+    ],
+    "partial-zh-3": [
+     "translation-partial"
+    ],
+    "partial-en-1": [
+     "translation-partial"
+    ],
+    "partial-en-2": [
+     "translation-partial"
+    ],
+    "partial-en-3": [
+     "translation-partial"
+    ],
+    "entity-es-contact": [
+     "translation-entity"
+    ],
+    "entity-en-ticket": [
+     "translation-entity"
+    ],
+    "entity-ja-brand": [
+     "translation-entity"
+    ],
+    "entity-zh-positive": [
+     "translation-entity"
+    ],
+    "number-en-discount": [
+     "translation-number"
+    ],
+    "number-fr-price": [
+     "translation-number"
+    ],
+    "number-de-time": [
+     "translation-number"
+    ],
+    "number-en-date": [
+     "translation-number"
+    ],
+    "number-es-temp": [
+     "translation-number"
+    ],
+    "polarity-en-closed": [
+     "translation-polarity"
+    ],
+    "polarity-es-enabled": [
+     "translation-polarity"
+    ],
+    "polarity-en-denied": [
+     "translation-polarity"
+    ],
+    "polarity-fr-included": [
+     "translation-polarity"
+    ],
+    "polarity-en-unpaid": [
+     "translation-polarity"
+    ],
+    "format-de-slots": [
+     "translation-format"
+    ],
+    "format-pt-markup": [
+     "translation-format"
+    ],
+    "format-fr-lines": [
+     "translation-format"
+    ],
+    "format-es-json": [
+     "translation-format"
+    ],
+    "format-en-link": [
+     "translation-format"
+    ],
+    "glossary-fr-cloud": [
+     "translation-glossary"
+    ],
+    "glossary-en-mixed": [
+     "translation-glossary"
+    ],
+    "glossary-de-cache": [
+     "translation-glossary"
+    ],
+    "glossary-ja-login": [
+     "translation-glossary"
+    ],
+    "glossary-es-bank": [
+     "translation-glossary"
     ]
    }
   }

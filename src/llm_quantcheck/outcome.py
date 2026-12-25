@@ -100,6 +100,17 @@ class Suite:
         self.pack = packs.find(self.sha256)
         self.about = packs.about()["packs"][self.pack] if self.pack else None
 
+    def preserve_custom(self, saved):
+        """A task file can predate a pack with the same bytes. Keep its numbering and prompt visibility.
+
+        Only the new translation pack can have this history. An absent field or a different digest is not a match.
+        The caller still verifies the index and records as usual.
+        """
+        if (self.pack == "translation" and isinstance(saved, dict)
+                and saved.get("pack", False) is None and saved.get("pack_version", False) is None
+                and saved.get("sha256") == self.sha256 and type(saved.get("count")) is int and saved["count"] == len(self.tasks)):
+            self.pack = self.about = None
+
     def keep(self, name, data):
         """Put these bytes into the private folder of this run. Returns the path."""
         path = os.path.join(self.folder, name)

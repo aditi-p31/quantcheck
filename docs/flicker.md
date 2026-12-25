@@ -53,6 +53,22 @@ quantcheck flicker captions --tasks growing.jsonl --show-answers
 
 In Chinese the same model rewrote 10 of 14 steps. The fixed word for "gate" also turned up in the flood report, where nobody had said it.
 
+## Check translation details too
+
+The [translation pack](packs-reference.md#pack-translation) also checks names, numbers and other details.
+Use one run for both views.
+
+```sh
+quantcheck quick --gguf model.gguf --pack translation --out-dir trial
+quantcheck flicker trial --tasks builtin:translation
+quantcheck report trial --tasks builtin:translation
+```
+
+The two captions share a tag. The table identifies each by its first task ID, `partial-zh-1` or
+`partial-en-1`. The report uses the same rewrite rule, skips steps with incomplete answers and
+combines repeats. For [interleaved captions](packs-reference.md#your-own-captions), tell the report
+which task numbers belong together.
+
 ## Good to know
 
 - **Compare several models:** use [`quantcheck sweep`](sweep.md) in place of `quick`. Then `flicker` needs no task file.

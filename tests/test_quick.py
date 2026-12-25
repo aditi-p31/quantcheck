@@ -551,7 +551,7 @@ class OtherServerTests(QuickCase):
                                ("sweep", ("--target", "a=%s m key-env=QC_TEST_KEY" % server.url, "--out-dir", "o"))):
             for option in ("--pack", "--tasks", "--baseline", "--min-passed", "--max-tokens", "--timeout", "--key-header"):
                 self.assertEqual(self.call(*start, option, KEY, command=command)[0], 2, option)
-            self.assertIn("unknown pack. The packs are smoke and format.", self.call(*start, "--pack", KEY, command=command)[2])
+            self.assertIn("unknown pack. The packs are smoke, format and translation.", self.call(*start, "--pack", KEY, command=command)[2])
         self.assertEqual(self.call("show", KEY, command="packs")[0], 2)
         self.assertEqual((server.server.seen, os.listdir(".")), ([], []))
 

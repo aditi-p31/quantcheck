@@ -98,6 +98,7 @@ def of_sweep(root, path):
     folder = sweep.Folder(path)
     index = folder.read_index()
     options, suite = index["options"], outcome.Suite(root, folder.path / sweep.TASKS)
+    suite.preserve_custom(index["tasks"])
     made = sweep.make_rows(root, folder, suite, index)
     merged = sweep.merged_rows(folder, index, made)
     runs = {}
@@ -124,17 +125,29 @@ def of_sweep(root, path):
 
 # ---------------------------------------------------------------- the folder of quick
 
-def suite_of(root, digest, tasks):
+def suite_of(root, digest, tasks, saved=None):
     pack = packs.find(digest)
+    if saved is not None and not isinstance(saved, dict):
+        raise Different("%s: invalid task information" % quick.REPEATS)
+    translation = pack == "translation"
+    if translation and saved is not None and saved.get("pack", False) is None:
+        pack = None
     if not pack and tasks is None:
         raise Stop("the run had a task file of your own, or another version of a pack. Give that file with --tasks FILE.")
     suite = outcome.Suite(root, packs.path(pack) if pack else packs.resolve(tasks))
     if suite.sha256 != digest:
         raise Stop("--tasks: this is not the task file of the run.")
+    if saved is not None:
+        suite.preserve_custom(saved)
+        if translation:
+            expected = {"pack": suite.pack, "pack_version": suite.version, "sha256": digest, "count": len(suite.tasks)}
+            found = card.json_difference(saved, expected, "tasks")
+            if found:
+                raise Different("%s: %s" % (quick.REPEATS, found))
     return suite
 
 
-def one_run(root, folder, tasks, baseline, limits=None, part=None):
+def one_run(root, folder, tasks, baseline, limits=None, part=None, saved=None):
     """One finished run, checked against its card. Without "limits" they are the ones that the card names.
 
     "part" is the number of a repeat and how many there are. Returns (suite, run, minimum, True if the card allows newly failed tasks).
@@ -142,7 +155,7 @@ def one_run(root, folder, tasks, baseline, limits=None, part=None):
     if not Path(folder, "record.private.json").is_file() or not Path(folder, "card.md").is_file():
         raise Stop("this folder holds no finished run of quantcheck quick and no sweep.")
     record = card.parse(card.decode(card.read(str(Path(folder, "record.private.json")), "record"), "record"))
-    suite = suite_of(root, record["tasks_sha256"], tasks)
+    suite = suite_of(root, record["tasks_sha256"], tasks, saved)
     text = card.decode(card.read(str(Path(folder, "card.md")), "card.md"), "card.md")
     if limits is None:
         found = CHECK_LINE.findall(text)
@@ -209,7 +222,7 @@ def of_quick(root, path, tasks, baseline):
         for number in range(1, times + 1):
             try:
                 suite, run, _, _ = one_run(root, Path(path, "repeat-%d" % number), tasks, baseline,
-                                           (minimum, baseline, allowed, system), (number, times))
+                                           (minimum, baseline, allowed, system), (number, times), index["tasks"])
             except Different as exc:
                 raise Different("repeat-%d/%s" % (number, exc)) from None
             got = asked_of(run)
@@ -279,6 +292,8 @@ def result_words(data):
     rows, limits = [t["row"] for t in data["targets"]], data["limits"]
     lines = []
     missing = [row["label"] for row in rows if row["state"] != "answered"]
+    if missing:
+        lines.append("Incomplete sweep. There is no full result for: %s. The reasons are below the table." % ", ".join(missing))
     if len(rows) == 1 and rows[0]["tasks"]:
         count = repeats.passed_words(rows[0]) if data["times"] > 1 and all(r["tasks"] for r in rows[0]["repeats"]) else \
             "%s tasks passed" % repeats.count_words(rows[0]) if data["times"] > 1 else \
@@ -294,6 +309,8 @@ def result_words(data):
                                   ", %s: %s." % (said, limits) if said else ". The limits: %s." % limits))
         if data["command"] == "quick" and rows[0]["newly_failed"] is not None and "new_failure" not in rows[0]["gates_failed"]:
             lines.append("Newly failed against the baseline: %d." % rows[0]["newly_failed"])
+    elif missing and limits != "none" and not any(row["result"] == "flagged" for row in rows):
+        lines.append("The completed checks alone cannot establish that the sweep passed. The limits: %s." % limits)
     elif limits == "none":
         lines.append("%d targets were asked. No limits were given, so there are counts and no result." % len(rows))
     else:
@@ -310,8 +327,6 @@ def result_words(data):
     if limits != "none" and data["times"] > 1:
         lines.append(repeats.rule_of_quick(data["times"], bool(data["baseline"])) if data["command"] == "quick" else
                      repeats.rule(data["times"], data["baseline"], data["baseline"] == outcome.STORED))
-    if missing:
-        lines.append("There is no full result for: %s. The reasons are below the table." % ", ".join(missing))
     return lines
 
 
@@ -321,7 +336,10 @@ def task_blocks(data, include_prompts, include_answers):
         for found in target["failures"]:
             number_of.setdefault(found["number"], []).append((target, found))
     if not number_of:
-        return [("p", "No task failed." if any(t["runs"] for t in data["targets"]) else "There are no answers.")]
+        if not any(t["runs"] for t in data["targets"]):
+            return [("p", "There are no answers.")]
+        incomplete = any(t["row"]["state"] != "answered" for t in data["targets"])
+        return [("p", "No task failed in the available runs." if incomplete else "No task failed.")]
     for number in sorted(number_of):
         task = suite.tasks[number - 1]
         blocks.append(("h3", "%s%s" % (task["id"], " (tag: %s)" % task["tag"] if task.get("tag") else "")))
@@ -389,7 +407,248 @@ def environment_rows(data):
     return rows
 
 
-def page(data, include_prompts=False, include_answers=False):
+def retention_blocks(data):
+    """Compare the sets of tasks passed on every run, using the checked sweep's merged failures."""
+    label, suite = data["baseline"], data["suite"]
+    if label in (None, outcome.STORED):
+        return []
+
+    def complete(target):
+        row = target["row"]
+        return (row["state"] == "answered" and row["tasks"] == len(suite.tasks)
+                and not row.get("different_facts") and len(target["runs"]) == data["times"])
+
+    baseline = next((t for t in data["targets"] if t["label"] == label), None)
+    if not baseline or not complete(baseline):
+        return []
+    missed = {f["number"] for f in baseline["failures"]}
+    total = len(suite.tasks) - len(missed)
+    if not total:
+        return []
+    rows = []
+    for target in data["targets"]:
+        if target is baseline or not complete(target) or target["row"]["newly_failed"] is None:
+            continue
+        failed = {f["number"] for f in target["failures"]}
+        lost = len(failed - missed)
+        added = sorted(missed - failed)
+        names = [suite.tasks[i - 1]["id"] if suite.pack else str(i) for i in added[:10]]
+        more = " and %d more" % (len(added) - 10) if len(added) > 10 else ""
+        rows.append([target["label"], "%d of %d" % (total - lost, total), lost, len(added),
+                     (", ".join(names) + more) if names else "-"])
+    if not rows:
+        return []
+    return [("h3", "Baseline tasks kept"),
+            ("p", "Only complete comparisons are shown. A pass here requires passing every run for that target. "
+             "Lost tasks passed every baseline run and failed at least once here. "
+             "Added tasks failed at least once in the baseline and passed every run here. "
+             "Added passes do not cancel losses."),
+            ("table", ["Target", "Kept", "Lost", "Added", "Added tasks" if suite.pack else "Added task numbers (from 1)"], rows)]
+
+
+def text_change_blocks(data):
+    """One count per task across all answered repeats of a target. Show no extra private identifiers."""
+    rows = []
+    for target in data["targets"]:
+        runs = target["runs"]
+        changed, same_grade = [], 0
+        if len(runs) >= 2:
+            grades_changed = {task["number"] for task in target["row"]["changed_tasks"]}
+            for i, answer in enumerate(runs[0]["answers"]):
+                if any(run["answers"][i] != answer for run in runs[1:]):
+                    changed.append(data["suite"].tasks[i]["id"] if data["suite"].pack else str(i + 1))
+                    same_grade += int(i + 1 not in grades_changed)
+        names = ", ".join(changed[:10]) + (" and %d more" % (len(changed) - 10) if len(changed) > 10 else "")
+        rows.append([target["label"] if data["command"] == "sweep" else "Model",
+                     "%d of %d" % (len(runs), data["times"]),
+                     "%d of %d" % (len(changed), len(data["suite"].tasks)) if len(runs) >= 2 else "-",
+                     str(same_grade) if len(runs) >= 2 else "-", names or "-"])
+    return [("h2", "Answer text across repeats"),
+            ("p", "Each task counts once if any saved reply differs, including spacing, empty or cut-off text. "
+             "Same grade counts those changes where the task always passed or always failed. "
+             "At least two answered repeats are needed. A text change alone does not affect the result."),
+            ("table", ["Target", "Answered repeats", "Text changed", "Same grade",
+                       "Changed tasks" if data["suite"].pack else "Changed task numbers (from 1)"], rows)]
+
+
+def extended_number(text, term):
+    """A digit touching a numeric edge of the required text, with no intact occurrence."""
+    start = text.find(term)
+    if start < 0:
+        return False
+    while start >= 0:
+        end = start + len(term)
+        left = term[0].isdecimal() and start > 0 and text[start - 1].isdecimal()
+        right = term[-1].isdecimal() and end < len(text) and text[end].isdecimal()
+        if not left and not right:
+            return False
+        start = text.find(term, start + 1)
+    return True
+
+
+def extra_braces(text, term):
+    return "{" + term in text or term + "}" in text
+
+
+def literal_risks(task, answer):
+    """Flag possible transcription issues. Skip ambiguous source occurrences, including overlaps."""
+    prompt = task["prompt"]
+    number = placeholder = False
+    first_end, last_start = len(prompt) + 1, -1
+    for value in task["checks"].get("contains", ()):
+        term = value.strip()
+        start = prompt.find(term)
+        if not term or start < 0 or prompt.find(term, start + 1) >= 0:
+            continue
+        if re.fullmatch(r"\{[A-Za-z_][A-Za-z_0-9]*\}", term):
+            if not extra_braces(prompt, term):
+                placeholder |= answer.count(term) > 1 or extra_braces(answer, term)
+            continue
+        if term[0].isdecimal() or term[-1].isdecimal():
+            number |= not extended_number(prompt, term) and extended_number(answer, term)
+        # Two non-overlapping source terms repeated in the reply may be a second translation or a note.
+        if sum(c.isalpha() for c in term) >= 3 and answer.count(term) > 1:
+            first_end = min(first_end, start + len(term))
+            last_start = max(last_start, start)
+    return number, placeholder, first_end <= last_start
+
+
+def literal_blocks(data):
+    """Report possible issues on passing replies. Never include literals, prompts or answer text."""
+    suite, rows = data["suite"], []
+    for target in data["targets"]:
+        counts, flagged = [0, 0, 0], set()
+        for run in target["runs"]:
+            failed = {item["number"] for item in run["failures"]}
+            for i, answer in enumerate(run["answers"], start=1):
+                if i in failed or not answer:
+                    continue
+                risks = literal_risks(suite.tasks[i - 1], answer)
+                if any(risks):
+                    flagged.add(i)
+                    counts = [n + risk for n, risk in zip(counts, risks)]
+        if flagged:
+            names = [suite.tasks[i - 1]["id"] if suite.pack else str(i) for i in sorted(flagged)[:10]]
+            more = " and %d more" % (len(flagged) - 10) if len(flagged) > 10 else ""
+            rows.append([target["label"] if data["command"] == "sweep" else "Model",
+                         *map(str, counts), ", ".join(names) + more])
+    if not rows:
+        return []
+    return [("h2", "Passing answers to review"),
+            ("p", "Look for a longer number, a repeated placeholder or extra braces, or two required terms "
+             "that both appear more than once. Each column counts passing replies across runs. "
+             "A reply can appear in several columns. Check the saved answers. The grades are unchanged."),
+            ("table", ["Target", "Longer number", "Placeholder changes", "Repeated terms",
+                       "Affected tasks" if suite.pack else "Task numbers (from 1)"], rows)]
+
+
+def caption_runs(runs):
+    """Index incomplete replies once per run, even when reviewing many short sequences."""
+    invalid = {"truncated", "invalid_finish", "invalid_answer", "empty_answer"}
+    return [(run["answers"], {f["number"] - 1 for f in run["failures"] if invalid.intersection(f["codes"])})
+            for run in runs]
+
+
+def caption_counts(runs, positions):
+    """Compare neighboring partial captions within a run. Never bridge missing text or runs."""
+    from llm_quantcheck.flicker import step  # flicker also uses this module to check a sweep
+    usable = edits = removed = 0
+    for answers, missing in runs:
+        for a, b in zip(positions, positions[1:]):
+            if a in missing or b in missing:
+                continue
+            old, new = (answers[i].strip() for i in (a, b))
+            if not old or not new:
+                continue
+            usable += 1
+            _, lost = step(old, new)
+            if lost:
+                edits += 1
+                removed += lost
+    return usable, edits, removed
+
+
+def caption_groups(suite, sequences):
+    """Map the reviewer's 1-based task numbers, or use only verified translation groups."""
+    groups = []
+    if sequences:
+        seen = set()
+        size = len(suite.tasks)
+        for sequence in sequences:
+            numbers = sequence.split(",")
+            if len(numbers) < 2 or any(len(n) > len(str(size)) or not re.fullmatch("[1-9][0-9]*", n)
+                                      for n in numbers):
+                raise Stop("--caption-sequence expects at least two task numbers, for example 1,2,3.")
+            indices = [int(n) - 1 for n in numbers]
+            if any(i >= size for i in indices) or any(a >= b for a, b in zip(indices, indices[1:])):
+                raise Stop("--caption-sequence needs increasing task numbers from 1 to %d." % size)
+            if seen.intersection(indices):
+                raise Stop("--caption-sequence cannot use a task in two sequences.")
+            seen.update(indices)
+            groups.append((", ".join(numbers), indices))
+        return groups
+    if suite.pack != "translation" and (suite.pack or not packs.is_translation_subset(suite.data)):
+        return []
+    positions = {task["id"]: i for i, task in enumerate(suite.tasks)}
+    for key, pair in (("partial-zh", "English to Chinese"), ("partial-en", "Spanish to English")):
+        ids = ["%s-%d" % (key, n) for n in (1, 2, 3)]
+        if all(name in positions for name in ids):
+            groups.append((pair, [positions[name] for name in ids]))
+    return groups
+
+
+def caption_blocks(data, sequences=None):
+    groups = caption_groups(data["suite"], sequences)
+    if not groups:
+        return []
+    rows = []
+    for target in data["targets"]:
+        runs = caption_runs(target["runs"])
+        for label, indices in groups:
+            usable, edits, removed = caption_counts(runs, indices)
+            rows.append([target["label"] if data["command"] == "sweep" else "Model", label,
+                         "%d of %d" % (usable, (len(indices) - 1) * data["times"]),
+                         str(edits) if usable else "-", str(removed) if usable else "-"])
+    if not rows:
+        return []
+    heading = "Task numbers (from 1)" if sequences else "Translation"
+    note = ("Each row compares adjacent replies in a sequence chosen by the reviewer. Only the selected tasks count. "
+            if sequences else "Each run compares independent translations of three growing inputs. ")
+    return [("h2", "Caption revisions"),
+            ("p", "A revision takes back part of the previous text. Like quantcheck flicker, this ignores "
+             "outer whitespace and common punctuation at the end of the previous reply. Removed characters "
+             "count Unicode code points after the shared prefix. Incomplete replies are excluded."),
+            ("table", ["Target", heading, "Usable updates", "Revisions", "Removed characters"], rows),
+            ("p", note + "A rewrite can be correct. "
+             "These counts do not measure live flicker or latency and do not affect the result.")]
+
+
+def report_steps(data, sequences, include_prompts, include_answers, labels, markdown):
+    """Retain validated task positions and options, never local paths."""
+    if not sequences:
+        return data["check"]
+    steps = list(data["check"])
+    command = "quantcheck report FOLDER"
+    if data["command"] == "quick":
+        steps.pop()  # replace the default report command
+        if not data["suite"].pack:
+            command += " --tasks TASKS.jsonl"
+        if data["baseline"]:
+            command += " --baseline BASELINE.json"
+    for sequence in sequences:
+        command += " --caption-sequence " + sequence
+    for i in range(labels):
+        command += " --labels LABELS%d.json" % (i + 1)
+    if include_prompts:
+        command += " --include-prompts"
+    if include_answers:
+        command += " --include-answers"
+    if markdown:
+        command += " --format markdown"
+    return steps + [command]
+
+
+def page(data, include_prompts=False, include_answers=False, sequences=None, labels=0, markdown=False):
     """The page as (title, blocks), the result first. The two forms are made from the same blocks."""
     suite, rows, times = data["suite"], [t["row"] for t in data["targets"]], data["times"]
     blocks = []
@@ -408,10 +667,14 @@ def page(data, include_prompts=False, include_answers=False):
              if row["tasks"] else "-"] for t, row in zip(data["targets"], rows)]))
         why = ["%s: %s" % (row["label"], row["reason"]) for row in rows if row["reason"]]
         blocks += [("list", why)] if why else []
+        blocks += retention_blocks(data)
+    blocks += literal_blocks(data)
+    blocks += caption_blocks(data, sequences)
     blocks += [("h2", "Failed tasks"), *task_blocks(data, include_prompts, include_answers)]
     if times > 1:
         blocks += [("h2", "Tasks whose result changed between the repeats"), ("list", [
             "%s: %s" % (row["label"], repeats.changed_words(row, lambda number: suite.tasks[number - 1]["id"])) for row in rows])]
+        blocks += text_change_blocks(data)
     items, known = sign_items(data), environment_rows(data)
     if items:
         blocks += [("h2", "Signs in the answers"), ("p", "Counted by quantcheck from the answers and not by the grader. No sign changes "
@@ -433,7 +696,7 @@ def page(data, include_prompts=False, include_answers=False):
                ("p", "This page was made from the records in the folder of the run, with quantcheck report %s. The folder was checked "
                      "first and was equal. %s" % (__version__, data["compared"])),
                ("p", "The page itself is not signed, so check the folder and make the page again:"),
-               ("list", data["check"]),
+               ("list", report_steps(data, sequences, include_prompts, include_answers, labels, markdown)),
                ("table", ["File", "SHA-256"], [list(pair) for pair in data["digests"]]), ("p", "Guide: " + GUIDE)]
     return "QuantCheck: %s" % ("%d targets, %d tasks" % (len(rows), len(suite.tasks)) if data["command"] == "sweep"
                                else data["targets"][0]["asked"]), blocks
@@ -468,6 +731,9 @@ def build_parser():
     parser.add_argument("--labels", metavar="FILE", action="append", help="add what a person said: a file that the page of quantcheck label "
                                                                           "saved. Only for a sweep. Can be repeated for several people")
     parser.add_argument("--tasks", metavar="FILE", help="your own task file, for a folder of quick. A sweep has a copy of it")
+    parser.add_argument("--caption-sequence", metavar="1,2,3", action="append",
+                        help="measure caption revisions for these task numbers in file order, starting at 1. "
+                             "Repeat for separate sequences. Replaces automatic groups in this report only")
     parser.add_argument("--baseline", metavar="RECORD", help="the baseline record of a quick run. A sweep has a copy of it")
     return parser
 
@@ -490,7 +756,8 @@ def main(argv, root, installed):
         if args.labels and not whole:
             raise Stop("--labels is for the folder of a sweep.")
         data = of_sweep(root, args.folder) if whole else of_quick(root, args.folder, args.tasks, args.baseline)
-        title, blocks = page(data, args.include_prompts, args.include_answers)
+        title, blocks = page(data, args.include_prompts, args.include_answers, args.caption_sequence,
+                             len(args.labels or []), args.format == "markdown")
         if args.labels:
             from llm_quantcheck import label
             place = blocks.index(("h2", "Failed tasks"))

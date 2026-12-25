@@ -57,11 +57,12 @@ Other checks:
 
 | You have | Use |
 |---|---|
-| Several builds of a model | [`quantcheck sweep`](https://github.com/aditi-p31/quantcheck/blob/main/docs/sweep.md), all in one table |
-| Several files and your own prompts | [Which file should I ship?](https://github.com/aditi-p31/quantcheck/blob/main/docs/choose.md) |
-| Answers that a person should judge | [`quantcheck label`](https://github.com/aditi-p31/quantcheck/blob/main/docs/label.md) |
-| Live captions or translation | [`quantcheck flicker`](https://github.com/aditi-p31/quantcheck/blob/main/docs/flicker.md) |
-| A model that calls tools, for example in an agent | [`quantcheck tools`](https://github.com/aditi-p31/quantcheck/blob/main/docs/tools.md) |
+| Several builds | [`quantcheck sweep`](https://github.com/aditi-p31/quantcheck/blob/main/docs/sweep.md) |
+| Files and your own prompts | [Which file should I ship?](https://github.com/aditi-p31/quantcheck/blob/main/docs/choose.md) |
+| Answers for human review | [`quantcheck label`](https://github.com/aditi-p31/quantcheck/blob/main/docs/label.md) |
+| Names and numbers in translations | [`--pack translation`](https://github.com/aditi-p31/quantcheck/blob/main/docs/packs-reference.md#pack-translation) |
+| Rewrites in live captions | [`quantcheck flicker`](https://github.com/aditi-p31/quantcheck/blob/main/docs/flicker.md) |
+| A model that calls tools | [`quantcheck tools`](https://github.com/aditi-p31/quantcheck/blob/main/docs/tools.md) |
 | Your own questions for a running server | [`quantcheck endpoint`](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli.md#ask-a-running-server) |
 | A GGUF file and its full-precision original, on your disk or on Hugging Face | [`quantcheck compare`](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli.md#compare-a-quantized-file-with-its-original) |
 | A code model in Ollama | [`quantcheck screen`](https://github.com/aditi-p31/quantcheck/blob/main/docs/cli-reference.md#code-screen), the 15-task test from the study |

@@ -36,6 +36,7 @@ PROBLEMS = {
     "unknown_field": "unknown field", "wrong_type": "wrong type", "number_as_text": "number sent as text",
     "wrong_value": "wrong value", "too_few_calls": "too few calls", "extra_call": "extra call",
     "call_not_needed": "call not needed", "result_not_used": "tool result not used", "server_error": "no answer",
+    "text_mismatch": "exact wording differs",
     "filtered": "stopped by a filter", "no_finish_reason": "no finish reason", "repeated_field": "a field is there twice",
     "repeated_id": "one id for two calls", "failed_reply": "error in the reply", "refused": "refused to answer",
     "incomplete": "answer not complete", "lost_call": "the call is missing"}
@@ -76,13 +77,14 @@ def wrong_task(task):
             raise ValueError
     except (KeyError, TypeError, AttributeError, ValueError):
         return "tools takes a list of functions in the OpenAI format"
-    if isinstance(expect, dict) and set(expect) == {"text"} and isinstance(expect["text"], str) and expect["text"].strip():
-        return None
+    for key in ("text", "exact"):
+        if isinstance(expect, dict) and set(expect) == {key} and isinstance(expect[key], str) and expect[key].strip():
+            return None
     if isinstance(expect, dict) and set(expect) == {"calls"} and isinstance(expect["calls"], list) and all(
             isinstance(c, dict) and set(c) == {"name", "arguments"} and c["name"] in known and isinstance(c["arguments"], dict)
             for c in expect["calls"]):
         return None
-    return 'expect takes {"calls": [{"name": ..., "arguments": {...}}]} with names from tools, or {"text": "..."}'
+    return 'expect takes {"calls": [{"name": ..., "arguments": {...}}]} with names from tools, {"text": "..."} or {"exact": "..."}'
 
 
 class Questions:
@@ -107,6 +109,7 @@ class Questions:
             self.tasks.append(task)
         if not self.tasks:
             raise Stop("--tasks: there is no task in this file. Guide: %s" % GUIDE)
+        self.count_tasks = not self.pack and any(not task["expect"].get("calls") for task in self.tasks)
 
     def name(self, number):
         return self.tasks[number]["id"]
@@ -327,6 +330,8 @@ def judge(task, reply):
             return "lost_call", None
         if not text.strip():
             return "no_text", None
+        if "exact" in wanted:
+            return None if text.strip() == wanted["exact"].strip() else ("text_mismatch", None)
         return None if "calls" in wanted or holds(text, wanted["text"]) else ("result_not_used", None)
     taken, missed = assign([[not wrong_call(expected, got, task) for got in calls] for expected in wanted["calls"]])
     left = [got for number, got in enumerate(calls) if number not in taken]
@@ -482,6 +487,8 @@ def read_baseline(path, questions):
     except (KeyError, IndexError, TypeError, AttributeError, ValueError):
         raise Stop("--baseline: this file is not complete. Ask the old build again.") from None
     if not any(right):
+        if questions.count_tasks:
+            raise Stop("--baseline: no task passed there, so there is nothing to compare with.")
         raise Stop("--baseline: no tool call was right there, so there is nothing to compare with.")
     return types.SimpleNamespace(right=right, replies=[row["reply"] for row in rows], asked=data.get("model_requested"), name=seen[0])
 
@@ -513,10 +520,12 @@ def did(reply):
     return ", ".join(calls) or text_of(message.get("content")).strip() or "(no text)"
 
 
-def problem_words(row, own=False):
-    """The name of a field is left out for own tasks, because it can be private."""
+def problem_words(row, own=False, show=False):
+    """Only show private field names for custom tasks with --show-answers."""
     name, detail = row["problem"], row["detail"]
-    return DETAILS[name] % detail if name in DETAILS and detail and not own else PROBLEMS[name]
+    if own and name == "result_not_used":  # A custom text check need not follow a tool result.
+        return "required text missing"
+    return DETAILS[name] % detail if name in DETAILS and detail and (not own or show) else PROBLEMS[name]
 
 
 def table(questions, wrong, compared):
@@ -538,7 +547,7 @@ def table(questions, wrong, compared):
 def whole_answers(questions, wrong):
     lines = []
     for row in wrong:
-        lines += ["  %s: %s" % (row["id"], ascii(problem_words(row))[1:-1]),
+        lines += ["  %s: %s" % (row["id"], ascii(problem_words(row, own=not questions.pack, show=True))[1:-1]),
                   "      question: " + ascii(questions.asked(row["id"])), "      model:    " + ascii(did(row["reply"]))]
     return lines
 
@@ -551,9 +560,12 @@ def compare_command(args, path):
     return " ".join([*words, "--model", "OTHER-MODEL", "--baseline", shlex.quote(path)])
 
 
-def headline(target, before, args):
+def headline(target, before, args, count_tasks=False):
     new, limits, gates = target["newly_failed"], {}, target["gates_failed"]
-    line = "%s: %d of %d tool calls were right" % (target["label"], target["passed"], target["tasks"])
+    unit = "tool calls were right"
+    if count_tasks:
+        unit = "task passed" if target["tasks"] == 1 else "tasks passed"
+    line = "%s: %d of %d %s" % (target["label"], target["passed"], target["tasks"], unit)
     line += ", %d in the baseline" % sum(before) if before else ""
     if args.min_passed is not None:
         limits["below_minimum"] = "at least %d must be right" % args.min_passed
@@ -584,7 +596,7 @@ def hints(questions, rows):
 def screen(questions, rows, target, before, args, path, name):
     wrong = [row for row in rows if not row["right"]]
     new = [row for row, right in zip(rows, before or []) if right and not row["right"]]
-    lines, old = [headline(target, before, args)], len(wrong) - len(new)
+    lines, old = [headline(target, before, args, questions.count_tasks)], len(wrong) - len(new)
     if name and name != args.model:
         lines += short.wrapped("Asked for model %s, the replies name %s." % (ascii(args.model), ascii(name)))
     if name and target["replies_without_model"]:

@@ -666,6 +666,7 @@ class Sweep:
                 raise Stop("%s in --out-dir is a link or not a %s, so it is not from a sweep. Move it out of the folder, or give a "
                            "new --out-dir." % (name, "file" if file else "folder"))
         index = self.folder.read_index()
+        self.suite.preserve_custom(index["tasks"])
         self.result_files, self.before = list(index["result_files"]), index["options"]["baseline_record_sha256"]
         same = {"task file": (index["tasks"]["sha256"], self.suite.sha256)}
         for name, words in (("max_tokens", "--max-tokens"), ("seed", "seed setting"),
@@ -1243,6 +1244,7 @@ def compare_folder(root, folder, index):
     if not (folder.path / TASKS).is_file():
         raise Stop("tasks.jsonl is missing. Check a complete copy of the folder.")
     suite = outcome.Suite(root, folder.path / TASKS)
+    suite.preserve_custom(index["tasks"])
     unknown = other_pack(suite, index["tasks"])
     if unknown:
         suite.pack, suite.about = index["tasks"]["pack"], {"version": index["tasks"]["pack_version"], "tasks": {}}

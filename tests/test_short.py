@@ -14,7 +14,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path[:0] = [str(HERE), str(ROOT / "src")]
-from llm_quantcheck import cli, demo, outcome, quick, reasons, short  # noqa: E402
+from llm_quantcheck import cli, demo, outcome, packs, quick, reasons, short  # noqa: E402
 from pack_server import DEMO, all_but, broken, good  # noqa: E402
 from test_quick import QuickCase  # noqa: E402
 
@@ -146,6 +146,69 @@ class QuickScreenTests(ShortCase):
         self.assertEqual(out.count("      answer: 'caf\\xe9 caf"), 22)
         self.assertIn("\n      prompt: 'De que color es la nieve? Responde en espanol con una sola palabra.'\n", out)
         self.assertNotIn("written to find", out)
+
+    def test_translation_text_survives_without_terminal_control_characters(self):
+        text = "café 中文 \x1b[2J\n\u202e"
+        with mock.patch.object(sys, "stdout", encoding="utf-8"):
+            self.assertEqual(short.quoted("translation", text), "'café 中文 " + r"\x1b[2J\n\u202e'")
+        with mock.patch.object(sys, "stdout", encoding="ascii"):
+            self.assertEqual(short.quoted("translation", text), ascii(text))
+        for pack in ("smoke", "format", None):
+            self.assertEqual(short.quoted(pack, text), ascii(text))
+
+    def test_exact_translation_exports_keep_private_task_numbers_and_readable_failures(self):
+        path = Path("subset.jsonl")
+        packs.export_tasks("translation", path, ids=["partial-zh-2", "glossary-en-mixed"])
+        suite = outcome.Suite(ROOT, path)
+        display = short.AnswerDisplay(suite)
+        self.assertIsNone(suite.pack)
+        self.assertEqual(suite.name(1), "task_002")
+        text = "错误\x1b[2J\x07\n\r\u009b\u202e\u2066\u200d"
+        failure = {"number": 2, "answer": text, "failed_in": [2]}
+        runs = [{"answers": ["", "ok"]}, {"answers": ["", text]}]
+        with mock.patch.object(sys, "stdout", encoding="utf-8"):
+            for brief in (True, False):
+                shown = display.lines(failure, short_prompt=brief)
+                self.assertIn("      system: " + repr(suite.tasks[1]["system"]), shown)
+                self.assertIn("      prompt: " + repr(suite.tasks[1]["prompt"]), shown)
+                self.assertIn("      answer: " + repr(text), shown)
+                repeated = display.lines(failure, runs, short_prompt=brief)
+                self.assertEqual(repeated, shown[:2] + ["      answer of repeat 2: " + repr(text)])
+                self.assertTrue(all(line.isprintable() for line in shown + repeated))
+        with mock.patch.object(sys, "stdout", encoding="ascii"):
+            self.assertTrue("".join(display.lines(failure)).isascii())
+
+    def test_edited_translation_exports_keep_custom_file_display(self):
+        original = packs.path("translation").read_bytes().splitlines(keepends=True)
+        first, second = original[:2]
+        for data in (b"", second + first, first + first, first.rstrip(), first + b"\n", first.replace(b"\n", b"\r\n")):
+            self.assertFalse(packs.is_translation_subset(data))
+        path = Path("edited.jsonl")
+        path.write_bytes(first.replace(b"Translate each", b"PRIVATE Translate each"))
+        suite = outcome.Suite(ROOT, path)
+        display = short.AnswerDisplay(suite)
+        with mock.patch.object(sys, "stdout", encoding="utf-8"):
+            self.assertEqual(display.lines({"number": 1, "answer": "中文"}),
+                             ["      prompt: " + ascii(suite.tasks[0]["prompt"]), "      answer: " + ascii("中文")])
+
+    def test_translation_failure_is_identifiable_even_when_prompts_share_a_prefix(self):
+        def one_failure(task, answer):
+            return ("错误\x1b[2J" if task["id"] == chosen["id"] else answer, "stop")
+
+        server = self.serve({"m": one_failure})
+        chosen = next(t for t, _ in server.tasks.values() if t.get("tag") == "translation-partial")
+        start = ("--base-url", server.url, "--model", "m", "--pack", "translation")
+        code, out, err = self.call(*start, "--out-dir", "brief")
+        self.assertEqual(code, 0, err)
+        self.assertIn("29 of 30 translation tasks passed. No minimum was set.", out)
+        self.assertIn("Read the translations for meaning", " ".join(out.split()))
+        self.assertIn(chosen["id"], out)
+        code, out, err = self.call(*start, "--show-answers", "--out-dir", "full")
+        self.assertEqual(code, 0, err)
+        self.assertIn("      system: " + repr(chosen["system"]), out)
+        self.assertIn(repr(chosen["prompt"]), out)
+        self.assertIn(r"错误\x1b[2J", out)
+        self.assertNotIn("\x1b", out)
 
     def test_only_unusual_lines_come_before_the_result(self):
         server = self.serve({"m": good})

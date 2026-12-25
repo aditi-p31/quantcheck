@@ -29,7 +29,9 @@ were found, and what to do next:
 
 - For a pack, a failed task is shown with the start of its question and of the answer. For a task with a system message, the system
   message is shown in place of the question. Up to 5 tasks are shown, 3 if the result is OK, and with other problems or answers first. One
-  and the same answer comes at most 3 times. Accents in a question and control characters in an answer are not printed as they are.
+  and the same answer comes at most 3 times. For `translation`, the table uses the task ID because captions can share the same instructions.
+  For `translation` or an unedited subset exported from it, `--show-answers` includes the system instruction for each
+  failure and keeps translated text readable where the terminal supports it. Control characters are escaped.
 - For your own tasks (`--tasks`), a failed task is shown as a number, such as `task_003`, and never with its prompt, its answer or its
   ID. Up to 5 are shown.
 - With `--baseline`, only the newly failed tasks are listed if there are any, and one line counts the others.
@@ -180,7 +182,7 @@ With the pack `smoke`, 17 of the 22 tasks must pass. That is 80 percent, rounded
 model family, which are too few to call the limit settled. So read the failed tasks and the signs before you call a model
 broken, and also if the result is `within_limits`. Change the limit with `--min-passed N`.
 
-With another pack or your own tasks there is no limit until you give one. Then the output has counts and no result, and the
+With `format`, [`translation`](packs-reference.md#pack-translation) or your own tasks there is no limit until you give one. Then the output has counts and no result, and the
 exit code is 0.
 
 `--baseline RECORD` takes the `record.private.json` of an earlier run with the same tasks. The run is then flagged if a

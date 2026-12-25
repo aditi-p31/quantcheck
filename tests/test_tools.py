@@ -289,6 +289,44 @@ class QuestionTests(unittest.TestCase):
             self.assertEqual(self.judge("use-number", {"content": text}), ("no_text", None))
         self.assertIsNone(self.judge("use-number", {"content": "<think></think>It is 23.</think>"}))
 
+    def test_exact_requires_one_nonempty_string(self):
+        for wanted in ("", " \n", False, None, 23, [], {}, ["hello"]):
+            with self.subTest(value=wanted):
+                self.assertIn("exact", tools.wrong_task(dict(TASKS["hello"], expect={"exact": wanted})))
+        for extra in ({"text": "Which city?"}, {"calls": []}, {"calls": [{"name": "get_weather", "arguments": {}}]}):
+            self.assertIn("exact", tools.wrong_task(dict(TASKS["hello"], expect=dict(extra, exact="Which city?"))))
+        self.assertIsNone(tools.wrong_task(dict(TASKS["hello"], expect={"exact": "Which city?"})))
+
+    def test_exact_checks_the_visible_reply_without_a_call(self):
+        phrase = "Which city?"
+        task = dict(TASKS["hello"], expect={"exact": "  " + phrase + "\n"})
+        for text, code in (
+                (" \nWhich city?\t", None), ("<think>why?</think>\nWhich city?", None),
+                ([{"type": "text", "text": "Which "}, {"type": "text", "text": "city?"}], None),
+                (phrase + " Oslo is sunny.", "text_mismatch"), ("OK. " + phrase, "text_mismatch"),
+                ("which city?", "text_mismatch"), ("Which  city?", "text_mismatch"), ("Which city", "text_mismatch"),
+                ("<think>Which city?</think>", "no_text"), (None, "no_text"), ("  ", "no_text"),
+                ('get_weather({"city":"Oslo"})', "call_as_text")):
+            with self.subTest(text=text):
+                reply = {"choices": [{"message": {"content": text}, "finish_reason": "stop"}]}
+                self.assertEqual(tools.judge(task, reply), (code, None) if code else None)
+        answer = {"content": phrase}
+        for message, finish, problem in (
+                (sent([("get_weather", {"city": "Oslo"})], phrase), "stop", "call_not_needed"),
+                (dict(OLD_CALL, content=phrase), "function_call", "call_not_needed"),
+                (dict(answer, refusal="refused"), "stop", "refused"), (answer, "length", "cut_off"),
+                (answer, "content_filter", "filtered"), (answer, None, "no_finish_reason"), (answer, "tool_calls", "lost_call")):
+            reply = {"choices": [{"message": message, "finish_reason": finish}]}
+            self.assertEqual(tools.judge(task, reply), (problem, None))
+
+    def test_exact_keeps_case_spacing_and_unicode_distinctions(self):
+        task = dict(TASKS["hello"], expect={"exact": "Café  東京\n23"})
+        for text in ("Cafe\u0301  東京\n23", "Café  東京\n23.0", "Café  東京 23", "CAFÉ  東京\n23", "\tCafé  東京\n23 "):
+            with self.subTest(text=text):
+                reply = {"choices": [{"message": {"content": text}, "finish_reason": "stop"}]}
+                self.assertIsNone(tools.judge(dict(task, expect={"text": "東京"}), reply))
+                self.assertEqual(tools.judge(task, reply) is None, text.strip() == task["expect"]["exact"])
+
     def test_the_order_of_calls_never_counts(self):
         def judge(expected, got):
             task = dict(TASKS["two-cities"], expect={"calls": [{"name": "get_weather", "arguments": a} for a in expected]})
@@ -522,6 +560,67 @@ class RunTests(ToolCase):
     def test_show_answers(self):
         out = self.run_tools(only("weather", content="No.", finish="stop"), "--show-answers")
         self.assertIn("  weather: no call\n      question: 'What is the weather in Oslo?'\n      model:    'No.'\n", out)
+
+
+class CustomReplyTests(ToolCase):
+    def tasks(self, *tasks):
+        Path("custom.jsonl").write_text("".join(json.dumps(t) + "\n" for t in tasks), encoding="utf-8")
+        return "--tasks", "custom.jsonl"
+
+    def test_exact_and_contains_disagree_on_an_added_claim(self):
+        phrase = "Which city?"
+        args = self.tasks(dict(TASKS["hello"], expect={"exact": phrase}), dict(TASKS["cats"], expect={"text": phrase}),
+                          TASKS["weather"], TASKS["timer"])
+
+        def changed(task, _):
+            if task["id"] in ("hello", "cats"):
+                return {"content": phrase + " Oslo is sunny."}, "stop"
+            return good(task)
+
+        out = self.run_tools(changed, *args, "--min-passed", 4, "--json", "r.json", "--junit", "r.xml", code=1)
+        self.assertIn("my-model: 3 of 4 tasks passed. FLAGGED", out)
+        self.assertIn("exact wording differs", out)
+        self.assertNotIn(phrase, out)
+        target, = json.loads(Path("r.json").read_text())["targets"]
+        self.assertEqual((target["passed"], target["failures"][0]["codes"]), (3, ["text_mismatch"]))
+        self.assertEqual(ET.parse("r.xml").getroot().find(".//failure").get("type"), "text_mismatch")
+        for name in ("r.json", "r.xml"):
+            self.assertNotRegex(Path(name).read_text(), "Which city|sunny|Say hello")
+        self.assertTrue(all("expect" not in request for request in self.server.bodies))
+        self.assertEqual([row["right"] for row in self.saved()["rows"]], [False, True, True, True])
+
+    def test_exact_is_rechecked_in_a_baseline(self):
+        args = self.tasks(dict(TASKS["hello"], expect={"exact": "Which city?"}))
+        prior = self.run_tools(only("hello", content="Which city?", finish="stop"), *args, out_dir="old")
+        self.assertIn("1 of 1 task passed.", prior)
+        record = self.saved("old")
+        record["rows"][0]["right"] = False
+        Path("old.json").write_text(json.dumps(record))
+        wrong = only("hello", content="Which city? Oslo is sunny.", finish="stop")
+        out = self.run_tools(wrong, *args, "--baseline", "old.json", "--json", "r.json", "--show-answers", code=1)
+        self.assertIn("0 of 1 task passed, 1 in the baseline. FLAGGED", out)
+        self.assertIn("hello: exact wording differs", out)
+        self.assertIn("Oslo is sunny.", out)
+        self.assertEqual(json.loads(Path("r.json").read_text())["targets"][0]["newly_failed"], 1)
+        err = self.run_tools(good, *args, "--baseline", "out/" + tools.FILE, code=2, out_dir="bad")
+        self.assertIn("no task passed", err)
+        self.assertEqual(self.server.chats(), 0)
+
+    def test_missing_phrase_without_a_tool_result_keeps_its_code(self):
+        args = self.tasks(dict(TASKS["hello"], expect={"text": "Which city?"}), TASKS["cats"])
+        for extra, name in (([], "brief"), (["--show-answers"], "full")):
+            out = self.run_tools(good, *args, *extra, out_dir=name)
+            self.assertIn("1 of 2 tasks passed", out)
+            self.assertIn("required text missing", out)
+            self.assertNotIn("tool result not used", out)
+            self.assertEqual(self.saved(name)["rows"][0]["problem"], "result_not_used")
+        out = self.run_tools(only("use-number", content="I am unsure.", finish="stop"), out_dir="bundled")
+        self.assertIn("tool result not used", out)
+
+    def test_no_call_can_still_give_an_unrelated_reply(self):
+        args = self.tasks(TASKS["hello"])
+        out = self.run_tools(only("hello", content="Unrelated.", finish="stop"), *args)
+        self.assertIn("1 of 1 task passed.", out)
 
 
 class ServerTests(ToolCase):

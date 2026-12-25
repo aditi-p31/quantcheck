@@ -61,7 +61,7 @@ BUNDLED = [
 MODULES = ["__init__.py", "__main__.py", "card.py", "cli.py", "demo.py", "doctor.py", "endpoint.py", "flicker.py", "hub.py", "label.py",
            "outcome.py", "packs.py", "quick.py", "reasons.py", "repeats.py", "report.py", "short.py", "signs.py", "sweep.py", "tool_tasks.jsonl",
            "tools.py"]
-PACK_FILES = ["format.jsonl", "packs.json", "smoke.jsonl"]
+PACK_FILES = ["format.jsonl", "packs.json", "smoke.jsonl", "translation.jsonl"]
 DEMO_FILES = ["damaged.jsonl", "unchanged.jsonl"]
 GUIDES = [name + end for name in ("action", "card", "cli", "packs", "quick", "sweep") for end in (".md", "-reference.md")]
 
@@ -157,7 +157,7 @@ class WheelInstallTests(unittest.TestCase):
         with tarfile.open(self.sdist) as archive:
             packed = {n.partition("/")[2] for n in archive.getnames()}
         self.assertFalse([n for n in packed if n.startswith(("results", "tests", "action.yml", ".github"))])
-        self.assertLessEqual({*BUNDLED, "docs/ci.md", "docs/label.md", "docs/pypi.md", "docs/report.md", "docs/tools.md", *("docs/" + n for n in GUIDES),
+        self.assertLessEqual({*BUNDLED, "docs/ci.md", "docs/flicker.md", "docs/label.md", "docs/pypi.md", "docs/report.md", "docs/tools.md", *("docs/" + n for n in GUIDES),
                               *("src/llm_quantcheck/task_packs/" + n for n in PACK_FILES),
                               *("src/llm_quantcheck/demo_answers/" + n for n in DEMO_FILES)}, packed)
 
@@ -204,7 +204,7 @@ class WheelInstallTests(unittest.TestCase):
 
     def test_packs_from_an_empty_folder(self):
         listing = run(self.command, "packs", "--details", cwd=self.empty)
-        for name in ("smoke", "format"):
+        for name in ("smoke", "format", "translation"):
             path = Path(run(self.command, "packs", "show", name, cwd=self.empty).strip().rsplit(": ", 1)[1])
             self.assertEqual(path, self.package / "task_packs" / (name + ".jsonl"))
             self.assertEqual(path.read_bytes(), (ROOT / "src/llm_quantcheck/task_packs" / path.name).read_bytes())

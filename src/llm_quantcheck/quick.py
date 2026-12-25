@@ -184,10 +184,11 @@ def report_lines(suite, report, failures, minimum, default, args, shown_signs, u
     if failures:
         lines.append("Failed tasks:")
         width = max(len(f["task"]) for f in failures)
+        display = short.AnswerDisplay(suite) if show else None
         for found in failures:
             lines.append("  %-*s   failed rules: %s" % (width, found["task"], ", ".join(found["codes"])))
-            if show:  # as ASCII, because an answer can hold characters that change the terminal
-                lines += ["      prompt: " + ascii(found["prompt"]), "      answer: " + ascii(found["answer"])]
+            if show:
+                lines += display.lines(found)
                 if found["written_to_find"]:
                     lines.append("      %s%s" % (outcome.WRITTEN, ", ".join(found["written_to_find"])))
         silent = outcome.no_text(failures, unexplained)
@@ -355,11 +356,14 @@ def default_limit(args, suite):
 
 
 def check(args, root, installed, part=None):
-    """One run. "part" is there if it is one of several repeats: its number, how many there are and what the same command is
+    """One run. For repeats, "part" carries the task metadata, repeat number, total and what the same command is
     called. It gets the row of a run without a result.
     """
     begun = endpoint.now()
+    # Each repeat gets its own private directory for its baseline and other inputs.
     suite = outcome.Suite(root, packs.resolve(args.tasks) if args.tasks else packs.path(args.pack or "smoke"))
+    if part:
+        suite.preserve_custom(part["tasks"])
     outcome.check_minimum(args.min_passed, suite)
     outcome.check_system_minimum(args.min_system_passed, suite)
     default = default_limit(args, suite)
@@ -630,10 +634,12 @@ def check_repeats(args, root, installed):
     outcome.check_allowed(args.max_newly_failed, args.baseline, suite)
     if args.baseline is not None:
         outcome.usable_baseline(root, suite, args.baseline, bool(args.gguf))
-    default = default_limit(args, suite)
-    minimum = default or args.min_passed
     given = args.out_dir and os.path.isfile(os.path.join(args.out_dir, REPEATS))
     old = read_repeats(args.out_dir) if given else None
+    if old:
+        suite.preserve_custom(old["tasks"])
+    default = default_limit(args, suite)
+    minimum = default or args.min_passed
     ours = old["result_files"] if old else []
     outcome.new_files({"--junit": args.junit, "--json": args.json}, root, installed, ours, args.out_dir,
                       (REPEATS, *("repeat-%d" % i for i in range(1, times + 1))))
@@ -664,7 +670,7 @@ def check_repeats(args, root, installed):
         once.out_dir, once.base_url, once.junit, once.json, once.repeat = str(place), url, None, None, 1
         if args.temperature and not args.no_seed:
             once.seed = repeats.seed_of(repeats.asked(args), number)
-        part = {"repeat": number, "times": times, "same": same}
+        part = {"repeat": number, "times": times, "same": same, "tasks": index["tasks"]}
         try:
             with contextlib.redirect_stdout(io.StringIO()):  # each repeat has its own card and record. The summary comes at the end
                 code = check(once, root, installed, part)
@@ -731,12 +737,11 @@ def repeat_lines(args, suite, folder, runs, row, failures, minimum, default):
     if failures:
         lines.append("Failed tasks:")
         width = max(len(f["task"]) for f in failures)
+        display = short.AnswerDisplay(suite) if args.show_answers else None
         for found in failures:
             lines.append("  %-*s   %s, failed rules: %s" % (width, found["task"], repeats.failed_words(found), ", ".join(found["codes"])))
             if args.show_answers:
-                lines.append("      prompt: " + ascii(suite.tasks[found["number"] - 1]["prompt"]))
-                lines += ["      answer of repeat %d: %s" % (i, ascii(runs[i - 1]["answers"][found["number"] - 1]))
-                          for i in found["failed_in"]]
+                lines += display.lines(found, runs)
         lines += ["", reasons.rule_words({code for found in failures for code in found["codes"]}), ""]
     lines += ["Tasks whose result changed between the repeats: " + repeats.changed_words(row), "",
               "What the answers show, read by quick and not by the grader:"]

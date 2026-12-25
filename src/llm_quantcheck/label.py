@@ -135,6 +135,7 @@ def answers_in(root, path):
     folder = sweep.Folder(path)
     index = folder.read_index()
     suite = outcome.Suite(root, folder.path / sweep.TASKS)
+    suite.preserve_custom(index["tasks"])
     builds, silent = {}, {}
     for entry, (row, failures, _) in zip(index["targets"], sweep.make_rows(root, folder, suite, index)):
         if not row["tasks"]:

@@ -121,7 +121,7 @@ SUMMARIES = {
     "flicker": "live captions: how much shown text a model takes back while the sentence grows",
     "hub ls": "list the GGUF files of a repository with their sizes",
     "label": "read the answers of a sweep side by side, label them and count the labels",
-    "packs": "list the bundled task files, or print the path of one",
+    "packs": "list, inspect or export bundled tasks",
     "quick": "check one model with --model NAME or --gguf FILE.gguf",
     "report": "write one page about the folder of a quick run or of a sweep",
     "sweep": "the same tasks on many builds, one after another, in one table",

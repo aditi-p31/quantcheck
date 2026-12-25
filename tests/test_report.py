@@ -76,7 +76,93 @@ class ReportCase(QuickCase):
             self.assertNotIn(word, text)
 
 
+class ChangedTests(unittest.TestCase):
+    def compare(self, answers, grades=(), times=3):
+        tasks = [{"id": "private-id-%d" % i} for i in range(len(answers[0]) if answers else 1)]
+        suite = mock.Mock(pack=None, tasks=tasks)
+        row = {"changed_tasks": [{"number": n} for n in grades]}
+        data = dict(suite=suite, command="quick", times=times, targets=[
+            dict(label="private-label", row=row, runs=[dict(answers=a) for a in answers])])
+        blocks = report.text_change_blocks(data)
+        self.assertNotIn("private", repr(blocks))
+        return blocks[-1][2][0]
+
+    def test_changed_text_can_keep_the_grade(self):
+        answers = [["private!", "你好", ""], ["private!", "你 好", "a"], ["private?", "你好", "b"]]
+        self.assertEqual(self.compare(answers, [1, 3]), ["Model", "3 of 3", "3 of 3", "1", "1, 2, 3"])
+
+    def test_incomplete_targets_show_coverage_and_no_false_stability(self):
+        for n in (0, 1):
+            self.assertEqual(self.compare([["1"]] * n), ["Model", "%d of 3" % n, "-", "-", "-"])
+        self.assertEqual(self.compare([["1"], ["2"]]), ["Model", "2 of 3", "1 of 1", "1", "1"])
+
+    def test_grade_change_alone_is_not_a_text_change(self):
+        self.assertEqual(self.compare([["a"], ["a"]], [1], 2), ["Model", "2 of 2", "0 of 1", "0", "-"])
+
+    def test_large_lists_are_capped_without_losing_counts(self):
+        row = self.compare([["a"] * 12, ["b"] * 12], times=2)
+        self.assertEqual(row[2:], ["12 of 12", "12", "1, 2, 3, 4, 5, 6, 7, 8, 9, 10 and 2 more"])
+
+
+class RetentionTests(unittest.TestCase):
+    def setUp(self):
+        self.suite = mock.Mock(pack=None, tasks=[{"id": "private-%d" % i} for i in range(24)])
+        self.base = self.target("base", [2, 3])
+        self.other = self.target("other", [1, 3])
+        self.data = dict(baseline="base", suite=self.suite, times=2, targets=[self.base, self.other])
+
+    def target(self, name, failed):
+        return dict(label=name, row=dict(tasks=24, state="answered", newly_failed=None if name == "base" else 1),
+                    runs=[{}, {}], failures=[{"number": i} for i in failed])
+
+    def test_equal_totals_with_different_failures_keep_custom_ids_private(self):
+        blocks = report.retention_blocks(self.data)
+        self.assertEqual(blocks[-1][2], [["other", "21 of 22", 1, 1, "2"]])
+        self.assertNotIn("private-", str(blocks))
+
+    def test_omit_missing_or_incompatible_runs(self):
+        for target in (self.base, self.other):
+            for change in ({"state": "no_answer"}, {"state": "not_compared"}, {"tasks": 23},
+                           {"different_facts": ["model"]}):
+                with mock.patch.dict(target["row"], change):
+                    self.assertEqual(report.retention_blocks(self.data), [])
+            with mock.patch.dict(target, runs=[{}]):
+                self.assertEqual(report.retention_blocks(self.data), [])
+        self.other["row"]["newly_failed"] = None
+        self.assertEqual(report.retention_blocks(self.data), [])
+
+    def test_no_comparison_when_baseline_has_no_pass_or_is_not_in_sweep(self):
+        for value in (None, report.outcome.STORED, "missing"):
+            self.assertEqual(report.retention_blocks(dict(self.data, baseline=value)), [])
+        self.base["failures"] = [{"number": i} for i in range(1, 25)]
+        self.assertEqual(report.retention_blocks(self.data), [])
+
+    def test_truncates_task_numbers_and_keeps_other_complete_rows(self):
+        self.base["failures"] = [{"number": i} for i in range(2, 14)]
+        self.other["failures"] = [{"number": 1}]
+        self.data["targets"].append(dict(self.other, label="skipped", runs=[]))
+        self.assertEqual(report.retention_blocks(self.data)[-1][2],
+                         [["other", "11 of 12", 1, 12, "2, 3, 4, 5, 6, 7, 8, 9, 10, 11 and 2 more"]])
+
+
 class SweepTests(ReportCase):
+    def test_single_pass_swap_on_named_baseline(self):
+        server = self.serve({"base": all_but("last-word"), "test": all_but("birds-left")})
+        self.assertEqual(self.call("--target", "a=%s base" % server.url, "--target", "b=%s test" % server.url,
+                                   "--baseline", "a", "--out-dir", "study", command="sweep")[0], 1)
+        code, text, err = self.report("study", "--format", "markdown")
+        self.assertEqual(code, 0, err)
+        self.assertIn("| b | 20 of 21 | 1 | 1 | last-word |", text)
+
+    def test_partial_baseline_pass_does_not_count_as_retained(self):
+        flaky.calls = {}
+        server = self.serve({"base": flaky, "test": all_but("birds-left")})
+        self.assertEqual(self.call("--target", "a=%s base" % server.url, "--target", "b=%s test" % server.url,
+                                   "--baseline", "a", "--repeat", 3, "--out-dir", "study", command="sweep")[0], 0)
+        code, text, err = self.report("study", "--format", "markdown")
+        self.assertEqual(code, 0, err)
+        self.assertIn("| b | 20 of 20 | 0 | 1 | last-word |", text)
+
     def test_every_part_is_there(self):
         self.assertEqual(example(self)[0], 1)
         code, out, err = self.report("study")
@@ -103,10 +189,15 @@ class SweepTests(ReportCase):
         self.assertNotIn(-1, places, [p for p, i in zip(parts, places) if i < 0])
         heads = [words.find(part) for part in re.findall(r"<h2>(.*?)</h2>", text)]
         self.assertEqual(heads, sorted(heads))
-        self.assertEqual(len(heads), 8)
+        self.assertEqual(len(heads), 9)
+        self.assertIn("<h3>Baseline tasks kept</h3>", text)
+        self.assertIn("Answer text across repeats", words)
         self.assertNotIn("I cannot say.", text)
         code, markdown, _ = self.report("study", "--format", "markdown")
         self.assertEqual(code, 0)
+        self.assertIn("| q4-k-m | 20 of 22 | 2 | 0 | - |", markdown)
+        self.assertIn("| f16 | 3 of 3 | 0 of 22 | 0 | - |", markdown)
+        self.assertIn("| q4-k-m | 3 of 3 | 1 of 22 | 0 | last-word |", markdown)
         for part in parts:
             self.assertIn(part.replace("*", r"\*"), markdown)
 
@@ -145,9 +236,21 @@ class SweepTests(ReportCase):
         self.assertEqual(code, 0, err)
         self.assertIn("There is no full result for: b.", out)
         self.assertIn("- b: the reply to task 1 of 22 cannot be used", out)
-        self.assertIn("No task failed.", out)
+        self.assertIn("No task failed in the available runs.", out)
+        self.assertIn("## Result\n\nIncomplete sweep.", out)
         self.assertIn("| b | - | - | no result | - |", out)
         self.assertNotIn("no_answer", out)
+
+    def test_empty_reference_does_not_headline_a_clean_comparison(self):
+        server = self.serve({"a": lambda task, answer: ("I cannot say.", "stop"), "b": good})
+        self.assertEqual(self.call("--target", "a=%s a" % server.url, "--target", "b=%s b" % server.url,
+                                   "--baseline", "a", "--repeat", 2, "--out-dir", "o", command="sweep")[0], 4)
+        code, out, err = self.report("o", "--format", "markdown")
+        self.assertEqual(code, 0, err)
+        self.assertIn("## Result\n\nIncomplete sweep.", out)
+        self.assertIn("no task passed in every repeat", out)
+        self.assertNotIn("No target is flagged", out)
+        self.assertNotIn("Baseline tasks kept", out)
 
     def test_nothing_of_an_own_task_file_without_the_options(self):
         tasks = [{"id": "own-id", "prompt": "planted-prompt " + BAD + "p" * 3000, "system": "planted-system", "tag": "own-tag",
@@ -269,7 +372,10 @@ class QuickTests(ReportCase):
         text = self.report("o/repeat-2", "--format", "markdown")[1]
         self.assertIn("| Repeat | 2 of 3 |", text)
         self.assertIn("This page is about repeat 2 of 3 alone. The other repeats are not on it.", text)
-        self.assertNotIn("This page is about repeat", self.report("o", "--format", "markdown")[1])
+        self.assertNotIn("Answer text across repeats", text)
+        full = self.report("o", "--format", "markdown")[1]
+        self.assertNotIn("This page is about repeat", full)
+        self.assertIn("| Model | 3 of 3 | 0 of 22 | 0 | - |", full)
 
     def test_the_page_says_what_was_only_read(self):
         """These values are in no record. A change is not found, so the page must not call them compared."""

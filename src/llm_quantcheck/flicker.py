@@ -2,11 +2,12 @@
 
 It reads saved answers only. A prompt that starts with the whole prompt before it counts as the next step of the same caption.
 """
+from collections import Counter
 import json
 import os
 from pathlib import Path
 
-from llm_quantcheck import card, cli, endpoint, label, outcome, packs, sweep
+from llm_quantcheck import card, cli, endpoint, label, outcome, packs, short, sweep
 from llm_quantcheck.cli import note
 from llm_quantcheck.outcome import Stop
 from llm_quantcheck.report import Different
@@ -63,15 +64,23 @@ def share(part, whole):
 
 def visible(text):
     """One line for the screen. A broken model can answer with control characters."""
-    return json.dumps("".join(c if c.isprintable() or c in "\n\t" else "?" for c in text), ensure_ascii=False)
+    clean = "".join(c if c.isprintable() or c in "\n\t" else "?" for c in text)
+    return json.dumps(clean, ensure_ascii=not short.encodable(clean))
+
+
+def display_name(text):
+    return text if text.isprintable() and short.encodable(text) else ascii(text)[1:-1]
 
 
 def table(rows):
     whole = {"name": "all", "steps": sum(r["steps"] for r in rows), "n": sum(len(r["rewritten"]) for r in rows),
              "shown": sum(r["shown"] for r in rows), "taken_back": sum(r["taken_back"] for r in rows)}
     cells = [("Caption", "Steps that rewrote shown text", "Shown text taken back")]
-    for row in [{**r, "name": r["tag"] or r["first"], "n": len(r["rewritten"])} for r in rows] + [whole]:
-        cells.append((row["name"], "%d of %d" % (row["n"], row["steps"]), share(row["taken_back"], row["shown"])))
+    tags = Counter(r["tag"] for r in rows)
+    named = [{**r, "name": r["tag"] if r["tag"] and tags[r["tag"]] == 1 else r["first"],
+              "n": len(r["rewritten"])} for r in rows]
+    for row in named + [whole]:
+        cells.append((display_name(row["name"]), "%d of %d" % (row["n"], row["steps"]), share(row["taken_back"], row["shown"])))
     width = [max(len(line[i]) for line in cells) for i in range(2)]
     return ["  %s  %s  %s" % (a.ljust(width[0]), b.ljust(width[1]), c) for a, b, c in cells], whole
 
@@ -119,13 +128,13 @@ def run(args, root):
     for place, (name, answers) in enumerate(runs):
         rows = measure(suite.tasks, answers)
         lines, whole = table(rows)
-        print(("\n" if place else "") + "\n".join([name + ":"] * (name != ".") + lines))
+        print(("\n" if place else "") + "\n".join([display_name(name) + ":"] * (name != ".") + lines))
         if args.show_answers:
             for row in rows:
                 print()
                 for number in row["tasks"]:
                     task = suite.tasks[number]
-                    print("  %s %s  %s" % ("*" if task["id"] in row["rewritten"] else " ", task["id"], visible(answers[number])))
+                    print("  %s %s  %s" % ("*" if task["id"] in row["rewritten"] else " ", display_name(task["id"]), visible(answers[number])))
             print("\n  * rewrote text that was already on the screen")
         empty = sum(row["empty"] for row in rows)
         if empty:

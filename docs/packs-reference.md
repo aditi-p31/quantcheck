@@ -5,20 +5,23 @@ The [short guide](packs.md) says what the packs are for. This page has every tas
 A pack is a task file that comes with quantcheck. It is in the same format as your own task files, and the same
 rules check the answers. You need no task file of your own for a first run.
 
-Both packs were run on two sizes of one small real model on 2026-12-22, `smoke` in its versions 1 and 2. See
+The `smoke` and `format` packs were run on two sizes of one small real model on 2026-12-22, `smoke` in its versions 1 and 2. See
 [Real runs](#real-runs).
 
 ## List the packs
 
 `quantcheck packs` prints one line for each pack. `quantcheck packs --details` prints their versions, task counts and SHA-256, the
 limit that `quick` uses, what the tasks were written to find, what they do not show, and what was seen in real runs. `quantcheck
-packs --json` prints the same as JSON, with the kinds for each task. `quantcheck packs show NAME` prints the questions without
-accents, and the path of the bundled file, which has the rules too.
+packs --json` also lists each task's failure kinds under `tasks`. Under `tags`, each pack lists the task IDs
+selected by each `--tag` in export order. A task can cover several failure kinds but has only one tag.
+`quantcheck packs show NAME` prints the questions and the path of the file with the rules.
+The translation pack shows its task IDs and keeps multilingual text on terminals that support it.
 
 | Pack | Version | Tasks | Question |
 |---|---|---|---|
 | `smoke` | 2 | 22 | does the model function at all |
 | `format` | 1 | 12 | does it keep to a given form, and does the system message reach it |
+| `translation` | 1 | 30 | does the response preserve specific details and follow translation instructions |
 
 A pack gets a new version number when a task changes. A record belongs to one SHA-256 of a pack. Records of two versions
 cannot be compared: `quantcheck text` refuses them with `different_suite_or_grader`, and `quick` and `sweep` say what to do. To compare with an old record, ask the
@@ -64,6 +67,12 @@ in `packs.json` next to the task files.
 | `json_shape` | the answer is not the JSON that was asked for |
 | `list_shape` | the answer does not have the lines or items that were asked for |
 | `extra_text` | there is text around the answer, such as a greeting, a code fence or a period |
+| `translation-partial` | premature additions and missing terms in two sets of growing captions |
+| `translation-entity` | changes to a contact address, identifier, name or product |
+| `translation-number` | changes to a specified percentage, price, date, time or signed temperature |
+| `translation-polarity` | a status maps to the wrong label, for example Paid instead of Unpaid |
+| `translation-format` | damage to a placeholder, tag, line break, JSON object or link |
+| `translation-glossary` | a required term disappears or a listed alternative appears |
 
 This is what a task was made for. It is not what was seen in an answer. A failed task shows only that a rule was broken. In
 a real run a build answered `Red` for the color of a ripe banana. That task was written to find empty answers, broken text and
@@ -155,12 +164,170 @@ fails the task.
 it. The grader has no rule that accepts JSON inside a code fence. So `quick` sets no limit for this pack. It is of use
 against a baseline: compare the counts with those of a build that you trust.
 
+## Pack translation
+
+Use these checks to compare builds or prompts before a translation review. There is no default minimum.
+A successful command can still report failed tasks. Start with `llama-server` on your PATH and a local GGUF.
+
+```sh
+quantcheck packs show translation
+quantcheck quick --gguf model.gguf --pack translation --repeat 2 --show-answers --out-dir trial
+quantcheck report trial --tasks builtin:translation
+quantcheck flicker trial --tasks builtin:translation
+```
+
+`--show-answers` displays the instruction, source text and failed reply together. For all answers, read the private records under `trial/repeat-1/` and
+`trial/repeat-2/`. Review records before sharing. To compare two servers, substitute their addresses
+and model names in this example. The first model is the reference. A newly failing check returns exit code
+1 and the study is still available for review.
+
+```sh
+quantcheck sweep --target "old=http://127.0.0.1:8000/v1 old-model" --target "new=http://127.0.0.1:8100/v1 new-model" --baseline old --pack translation --out-dir study
+quantcheck sweep --check study
+quantcheck label study --tag translation-partial --words faithful,added,uncertain
+```
+
+The [blind labeling page](label.md) includes replies that passed. Omit `--tag` to review every category.
+Read the original and the reply together. Keep the same decoding settings, chat template, server and model family
+for a comparison of quantizations, and keep a known reference build. A change between unrelated models cannot
+tell you what caused it.
+
+### What is checked
+
+The six partial captions form two groups of three. Each request gets only the text so far and a fixed system
+message. For example the first two Spanish fragments leave the departure city unknown. Giving Madrid early
+fails the check. The last fragment actually says Madrid, so leaving it out now fails. In the English to Chinese
+group the rules reject selected country names. A separate positive example requires two named countries.
+Use all three stops when adapting a group. These are independent text requests. A real subtitle test also
+needs audio, timing and a record of which partial replies viewers actually saw.
+
+Run `quantcheck report FOLDER` on the full pack to see **Caption revisions** for each complete
+three-step group. For a quick run on an unedited export, supply the same file with `--tasks` as shown below.
+If the translation
+changes from `Train RX-51` to `Train rx-51 leaves`, the report counts one revision and
+five removed characters. Simply appending text counts as zero revisions. A correction
+can be useful even if it replaces most of a sentence.
+
+The report and [`quantcheck flicker`](flicker.md) use the same rule. Both trim outer whitespace
+and ignore common punctuation at the end of the previous reply. For example, extending `El río.`
+to `El río subió` keeps all the words. Case, inner punctuation and inner spaces matter. The count
+uses Unicode code points after the common prefix. A single visible symbol can span several code points.
+
+The report adds the counts across repeats and skips steps touching an incomplete reply. An empty
+or truncated middle reply leaves neither update usable. Task grades and exit codes are independent
+of revision counts. The report shows no answer text by default. For your own task files it still
+names failed tasks by ID and tag. Choose labels you can share.
+
+Use `flicker` for each repeat, the fraction of text taken back and an optional rewrite limit.
+It counts every step of growing prompts, even when a reply was cut short. The two groups here
+share a tag, so look for `partial-zh-1` and `partial-en-1`, the IDs of their first tasks.
+
+### Your own captions
+
+Use `flicker` for consecutive prompts that grow by appending text. Use the report's
+`--caption-sequence` for interleaved captions or an update that changes earlier source words.
+
+Give each update its own task with the full source so far. For example, put three updates
+of a first sentence and two of a second in `captions.jsonl`. Keep every update in its
+original order and use the same translation instruction within each sentence.
+
+```sh
+quantcheck quick --gguf model.gguf --tasks captions.jsonl --repeat 2 --out-dir trial
+quantcheck report trial --tasks captions.jsonl --caption-sequence 1,2,3 --caption-sequence 4,5
+```
+
+For a sweep, omit `--tasks` on the report command. Numbers are task positions starting at 1,
+counting tasks only. Supply two or more increasing positions per sequence, without spaces.
+You can skip unrelated tasks. Each selected task may belong to only one sequence.
+These groups replace automatic ones for this report. The tool cannot check whether the
+tasks belong together. The example compares four updates of the first sentence and two
+of the second across the two runs. It never compares the two sentences to each other.
+The check instructions in the report retain these positions. Replace the file and folder
+placeholders with your local paths when recreating the page.
+
+### Other translation tasks
+
+The remaining 24 examples cover names and addresses, times and prices, status labels, formatting and
+terminology. They include both directions with English and several other language pairs, plus a mixed Hindi
+and English request. Coverage is sparse and uneven. A pack total is not a language score.
+
+These are deterministic checks. Terms are case-sensitive substrings, including any required spaces.
+Selected labels must match after trimming outer whitespace. JSON keys and values must match, but object
+order and spacing can change. Some instructions intentionally require a specific spelling or punctuation.
+For example a localized decimal comma can be good French yet fail a requirement to keep a price unchanged.
+A response can still introduce an unlisted city, change a verb, reverse who did something or mix languages
+while retaining the required text. Inspect passing answers too.
+
+### A small reference run
+
+On an M2 Mac with 16 GB, two passes on each Q4_K_M file gave the same text for each task.
+The server used llama.cpp b12138, CPU only, one slot, four threads and a 4096-token context.
+We used temperature 0, seed 42 and up to 128 new tokens. Qwen3 ran with thinking disabled.
+
+| Model | Passed each time | English to Chinese revisions per pass | Spanish to English revisions per pass |
+|---|---|---|---|
+| Qwen2.5 3B Instruct | 23 of 30 | 2 of 2 | 0 of 2 |
+| Qwen3 4B | 25 of 30 | 2 of 2 | 1 of 2 |
+| Qwen2.5 7B Instruct | 27 of 30 | 2 of 2 | 0 of 2 |
+
+Every English to Chinese caption passed the literal rules, even though extending the input
+changed earlier text. On the Spanish example Qwen3 changed `RX-51` to `rx-51` on the second step.
+These examples involve different models and only two groups of captions. They cannot set a
+general passing score, establish the accuracy of a language pair or isolate the effect of quantization.
+
+### Check passing replies for altered details
+
+A `contains` check for `RX-51` accepts `RX-510`. Likewise `{count}{count}` contains `{count}`.
+For any task file, `quantcheck report` flags these cases under **Passing answers to review**.
+Only passing replies are considered. Look up the named pack task or the numbered custom task in your
+saved record. No answer text is added by this check.
+
+The required text, ignoring its outer spaces, must appear exactly once in the prompt. A number is
+flagged if a decimal digit touches a numeric edge of every match in the reply but not in the prompt.
+Matches can overlap. A repeated placeholder or a new extra brace touching it, as in
+`{{count}}`, also triggers review. Names must be ASCII letters, digits or underscores in single
+braces and cannot start with a digit.
+
+If the answer repeats two required terms, check for extra commentary or a second translation.
+This warning needs two non-overlapping terms in the prompt, each with at least three letters,
+excluding the placeholders above. The table lists up to ten affected tasks per target and counts
+replies across all completed repeats.
+
+These are prompts for review. A number may legitimately be reformatted, and a term can be wrong in
+other ways. Scores, record hashes and exit codes use the original checks.
+
+### Run just the checks you need
+
+Export a working copy without touching the bundled files. Use a new destination. A full export keeps the
+exact bytes and version. A subset is a custom task file and needs its own baseline. Selection keeps the original
+order, even if IDs are supplied out of order. An unknown ID or tag stops the export.
+
+```sh
+quantcheck packs export translation --out all.jsonl
+quantcheck packs export translation --tag translation-partial --out captions.jsonl
+quantcheck packs export translation --id partial-zh-1 --id partial-zh-2 --id partial-zh-3 --out three.jsonl
+quantcheck quick --gguf model.gguf --tasks three.jsonl --repeat 2 --show-answers --out-dir captions-run
+quantcheck report captions-run --tasks three.jsonl
+```
+
+An unedited subset keeps this display with `--show-answers` and uses private task numbers. Once you edit
+the file, replies on the terminal use ASCII escapes. To read failed replies in a private browser report, use
+`quantcheck report FOLDER --tasks three.jsonl --include-prompts --include-answers`. This includes your
+text, so check the report before sharing it.
+
+For each failure you care about, keep a valid alternative and a realistic wrong reply.
+Test both with [saved answers](cli.md#check-answers-that-you-saved).
+Pass your own file with `--tasks` and collect a fresh baseline whenever that file changes.
+Use `--min-passed` only after checking your own accepted builds.
+
 ## How the tasks were made
 
-The tasks were written for quantcheck on 2026-12-22. Version 2 of `smoke` came on the same day, after the runs of version 1. It has
+The `smoke` and `format` tasks were written for QuantCheck on 2026-12-22. Version 2 of `smoke` came on the same day, after the runs of version 1. It has
 two more tasks with a system message, clearer prompts for `say-yes`, `small-sum` and `birds-left`, wider rules for five
 other tasks and a stricter rule for `copy-list`. No text was copied from a benchmark, a book or a web page. The
 people, places and codes in them are made up, except for common facts such as the capital of France.
+
+The translation examples are original, synthetic prompts. The list of excluded country names includes a failure seen during development. It is a regression test and cannot estimate how often such errors occur.
 
 A test runs each pack through `harness/text_screen.py`:
 

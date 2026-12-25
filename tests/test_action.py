@@ -16,7 +16,7 @@ ROOT = HERE.parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(ROOT / "src"))
 from llm_quantcheck import packs  # noqa: E402
-from pack_answers import PERFECT  # noqa: E402
+from pack_answers import PERFECT, lines  # noqa: E402
 import run_action_locally as local  # noqa: E402
 
 JOB = ROOT / "examples/text/ci"
@@ -94,14 +94,13 @@ class ActionTests(unittest.TestCase):
             self.assertIn("the result is flagged, failed gates: new_failure.", summary)
 
     def test_a_bundled_pack_by_its_name(self):
-        path = packs.path("smoke")
-        tasks = [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines()]
-        rows = [{"id": t["id"], "prompt": t["prompt"], **({"system": t["system"]} if "system" in t else {}),
-                 "answer": PERFECT["smoke"][t["id"]], "finish_reason": "stop"} for t in tasks]
         answers = self.work / "pack.jsonl"
-        answers.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
-        code, outputs, _, log = self.text(answers, tasks="builtin:smoke", baseline="", min_passed=17)
-        self.assertEqual((code, outputs["pack"], outputs["pack-version"], outputs["passed"]), (0, "smoke", "2", "22"), log)
+        for name, version, count, minimum in (("smoke", "2", "22", 17), ("format", "1", "12", 12), ("translation", "1", "30", 30)):
+            with self.subTest(pack=name):
+                tasks = [json.loads(line) for line in packs.path(name).read_text(encoding="utf-8").splitlines()]
+                answers.write_bytes(lines(tasks, lambda task: (PERFECT[name][task["id"]], "stop")))
+                code, outputs, _, log = self.text(answers, tasks="builtin:" + name, baseline="", min_passed=minimum)
+                self.assertEqual((code, outputs["pack"], outputs["pack-version"], outputs["passed"]), (0, name, version, count), log)
         self.assertInvalid(self.text(answers, tasks="builtin:nope", baseline="", min_passed=17), "unknown pack")
 
     def test_minimum_without_a_baseline(self):

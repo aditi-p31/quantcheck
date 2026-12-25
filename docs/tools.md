@@ -1,6 +1,6 @@
 # Does this model still call tools properly?
 
-A smaller build or a wrong chat template can silently break tool calls. `quantcheck tools` checks 14 questions. These three Ollama models ran on one Mac.
+`quantcheck tools` checks 14 questions. These Ollama models ran on one Mac.
 
 | Model | Right |
 |---|---|
@@ -68,18 +68,19 @@ Add a new --out-dir and --show-answers to read whole answers.
 
 ## Your own tools
 
-Write one task per line and add `--tasks FILE`:
+Write one task per line and add `--tasks FILE`.
 
 ```json
 {"id": "weather", "messages": [{"role": "user", "content": "What is the weather in Oslo?"}], "tools": [{"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {"city": {"type": "string"}}}}}], "expect": {"calls": [{"name": "get_weather", "arguments": {"city": "Oslo"}}]}}
 ```
 
-- `"calls": []` means that no tool should be called.
-- `{"text": "23"}` in `expect` means that the answer must contain this text. -23 is another number.
-- Capital letters and extra spaces do not matter, except in an `enum`. The order of a list does, the order of calls does not.
-- A field of the tool that `expect` does not name is not checked.
+Choose one rule in `expect`. These three require a nonempty reply without calls.
 
-The screen then shows only the ids of your tasks.
+- `{"calls": []}` accepts any text, even an unrelated reply.
+- `{"text": "23"}` requires this text somewhere. -23 is another number.
+- `{"exact": "Which city?"}` requires the whole answer. Use it for fixed wording. Extra claims and paraphrases fail. Case and internal spacing matter. Leading thinking blocks are removed and outer whitespace is trimmed.
+
+For tool arguments and `text`, case and extra spaces do not matter except in an `enum`. List order matters. Call order does not. An argument in the tool schema but absent from `expect` is ignored.
 
 ## Good to know
 
