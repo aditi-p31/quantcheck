@@ -17,7 +17,7 @@ quantcheck:
   tags:
     - model-runner
   script:
-    - python3 -m pip install llm-quantcheck==3.9.0
+    - python3 -m pip install llm-quantcheck==3.10.0
     - >-
       quantcheck sweep --baseline current
       --target "current=https://MODEL-SERVER/v1 MODEL-NOW"
@@ -44,7 +44,7 @@ pipeline {
                     set -e
                     rm -rf .venv sweep sweep.xml sweep.json
                     python3 -m venv .venv
-                    .venv/bin/python -m pip install llm-quantcheck==3.9.0
+                    .venv/bin/python -m pip install llm-quantcheck==3.10.0
                     .venv/bin/quantcheck sweep --baseline current \
                       --target "current=https://MODEL-SERVER/v1 MODEL-NOW" \
                       --target "new=https://MODEL-SERVER/v1 MODEL-NEW" \
