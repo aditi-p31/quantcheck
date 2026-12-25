@@ -26,7 +26,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: aditi-p31/quantcheck@v3.10.0
+      - uses: aditi-p31/quantcheck@v3.10.1
         with:
           check: text
           tasks: checks/tasks.jsonl
@@ -58,7 +58,7 @@ Use a checkout of the same commit as in your workflow. No install is needed:
 
 ```sh
 git clone https://github.com/aditi-p31/quantcheck ../quantcheck
-git -C ../quantcheck checkout v3.10.0
+git -C ../quantcheck checkout v3.10.1
 python3 ../quantcheck/harness/text_screen.py --tasks checks/tasks.jsonl --answers trusted-answers.jsonl \
     --save baseline.private.json
 ```
@@ -190,7 +190,7 @@ model server. The step `Start the model server` is yours: `sweep` starts no serv
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: aditi-p31/quantcheck
-          ref: v3.10.0
+          ref: v3.10.1
           path: quantcheck
           persist-credentials: false
       - run: python -m pip install ./quantcheck
