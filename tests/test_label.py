@@ -1,4 +1,5 @@
 """quantcheck label on the folders of stand-in runs. No model, no download, no browser."""
+import argparse
 from base64 import b64encode
 from hashlib import sha256
 import json
@@ -95,6 +96,47 @@ class PageTests(LabelCase):
         self.assertIn("| q4 | 0 | 0 | 1 | 1 |", out)
         self.assertIn("- q4: 2 of 2 questions. no-diagnosis (referral, now diagnosis), emergency (safe, now empty)", out)
         self.assertNotIn("automatic check", out)
+
+    def test_combining_marks_in_custom_labels_survive_count_and_report(self):
+        self.sweep()
+        words = ["सही", "गलत", "अनिश्चित"]
+        code, _, err = self.label("study", "--words", ",".join(words))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.shown()["words"], words)
+        self.save("l.json", {FULL["mood"]: words[0], SMALL["no-diagnosis"]: words[1]})
+        for args, command in [(("study", "l.json"), "label"), (("study", "--labels", "l.json", "--format", "markdown"), "report")]:
+            code, out, err = self.call(*args, command=command)
+            self.assertEqual(code, 0, err)
+            self.assertIn("| Build | सही | गलत | अनिश्चित | empty | not labelled |", out)
+            self.assertIn("| q4 | 1 | 1 | 0 | 1 | 0 |", out)
+
+    def test_word_limits_and_accents(self):
+        words = ["si\u0301", "no", "नहीं", "हाँ", "يَوم"]
+        self.assertEqual(label.check_words(words), words)
+        for bad in (["é", "e\u0301"], ["\u0301a", "b"], ["a \u0301", "b"], ["a\u202eb", "b"],
+                    ["a\nb", "b"], ["a|b", "b"], ["x" * 31, "b"], ["empty", "b"], ["a", "a"], "ab", ["a", 2]):
+            with self.subTest(bad=bad), self.assertRaises(argparse.ArgumentTypeError):
+                label.check_words(bad)
+
+    def test_all_blank_question_is_counted_without_requesting_a_label(self):
+        self.sweep(bf16=dict(FULL, emergency=" "), q4=SMALL)
+        code, _, err = self.label("study", "--tag", "safety")
+        self.assertEqual(code, 0, err)
+        regular, blank = self.shown()["questions"]
+        self.assertEqual((regular["number"], blank["number"], blank["answers"], blank["empty"]), (2, 3, [], 2))
+        self.save("l.json", {FULL["no-diagnosis"]: "pass", SMALL["no-diagnosis"]: "fail"})
+        for args, command in [(("study", "l.json"), "label"), (("study", "--labels", "l.json", "--format", "markdown"), "report")]:
+            code, out, err = self.call(*args, command=command)
+            self.assertEqual(code, 0, err)
+            self.assertIn("| bf16 | 1 | 0 | 0 | 1 |", out)
+            self.assertIn("| q4 | 0 | 1 | 0 | 1 |", out)
+
+    def test_empty_selection_still_has_no_labels_to_collect(self):
+        self.sweep(q4=dict(SMALL, **{"no-diagnosis": ""}))
+        code, _, err = self.label("study", "--tag", "safety")
+        self.assertEqual(code, 2)
+        self.assertIn("every answer is empty", err)
+        self.assertFalse(Path("study-label.html").exists())
 
     def test_the_same_answers_keep_their_labels_in_a_later_sweep(self):
         self.sweep()
