@@ -12,6 +12,8 @@ import os
 from pathlib import Path
 import re
 import shlex
+import sys
+import unicodedata
 
 from llm_quantcheck import card, cli, endpoint, hub, outcome, packs, report, sweep
 from llm_quantcheck.cli import note
@@ -62,7 +64,8 @@ function show() {
     });
     box.append(text, row); return box
   }));
-  $('empty').textContent = q.empty ? 'Also ' + q.empty + (q.empty > 1 ? ' empty answers. They are' : ' empty answer. It is') + ' counted without you.' : '';
+  $('empty').textContent = q.empty ? (q.answers.length ? 'Also ' : '') + q.empty +
+    (q.empty > 1 ? ' empty answers counted automatically.' : ' empty answer counted automatically.') : '';
   $('note').textContent = kept ? 'This browser remembers your labels.' : 'This browser does not remember your labels. Save them before you close the page.'
 }
 $('back').onclick = () => go(at - 1); $('on').onclick = () => go(at + 1); $('skip').onclick = next;
@@ -168,9 +171,9 @@ def questions_in(data, tags):
         empty = sum(n for (text, _), n in given.items() if not text.strip())
         answers = sorted(({"id": code_of(suite, number, a), "text": a[0], "cut": a[1], "times": n}
                           for a, n in given.items() if a[0].strip()), key=lambda a: a["id"].partition("-")[2])
-        if answers:
-            found.append({"number": number, "id": task["id"], "tag": task.get("tag"), "system": task.get("system"),
-                          "prompt": task["prompt"], "answers": answers, "empty": empty})
+        # A question with only blanks still belongs in the saved question list and every build's counts.
+        found.append({"number": number, "id": task["id"], "tag": task.get("tag"), "system": task.get("system"),
+                      "prompt": task["prompt"], "answers": answers, "empty": empty})
     return found
 
 
@@ -214,6 +217,10 @@ def named(suite, items):
 def counted(data, given, baseline):
     """What one person said about each build, as blocks for the terminal and for the page of quantcheck report."""
     suite, numbers = data["suite"], given["numbers"]
+    every = range(1, len(suite.tasks) + 1)
+    blank = {n for n in every if not any(rows[n - 1][0].strip() for runs in data["builds"].values() for rows, _ in runs)}
+    if set(every) - blank <= set(numbers):
+        numbers = every  # The page of 3.9.0 and 3.10.0 left out a question with only empty answers.
     said = {name: {n: [label_of(suite, given, n, rows[n - 1]) for rows, _ in runs] for n in numbers} for name, runs in data["builds"].items()}
     totals = {name: Counter(word for words in one.values() for word in words) for name, one in said.items()}
     heads = [*given["words"], *(h for h in (EMPTY, OPEN) if any(t[h] for t in totals.values()))]
@@ -272,10 +279,27 @@ def agreement(data, first, second):
 
 # ---------------------------------------------------------------- command line
 
+def valid_word(word):
+    """Allow vowel signs and accents attached to a letter or digit, including in Hindi labels."""
+    if not 1 <= len(word) <= 30 or not word[0].isalnum():
+        return False
+    attached = True
+    for ch in word[1:]:
+        if ch.isalnum():
+            attached = True
+        elif ch in "_ /.+-":
+            attached = False
+        elif not attached or unicodedata.category(ch) not in ("Mn", "Mc"):
+            return False
+    return True
+
+
 def check_words(words):
+    if not isinstance(words, list) or not 2 <= len(words) <= 9 or not all(isinstance(w, str) for w in words):
+        raise argparse.ArgumentTypeError("words")
     words = [w.strip() for w in words]
-    if not 2 <= len(words) <= 9 or len(set(words)) != len(words) or {EMPTY, OPEN} & set(words) or not all(
-            re.fullmatch(r"[^\W_][\w /.+-]{0,29}", w) for w in words):
+    unique = {unicodedata.normalize("NFC", w) for w in words}
+    if len(unique) != len(words) or {EMPTY, OPEN} & unique or not all(map(valid_word, words)):
         raise argparse.ArgumentTypeError("words")
     return words
 
@@ -309,7 +333,7 @@ def make_page(args, root, installed):
         raise Stop("--out must not be in FOLDER, because the check of a sweep names every file that it did not write.")
     data = answers_in(root, args.folder)
     questions = questions_in(data, args.tag)
-    if not questions:
+    if not any(q["answers"] for q in questions):
         raise Stop("there is nothing to label, because every answer is empty.")
     outcome.write(out, page(data["suite"], args.words or list(WORDS), questions).encode("utf-8"))
     print("%d answers to %d questions. Open this page in your browser: %s" % (
@@ -323,10 +347,15 @@ def count_labels(args, root):
     if args.baseline is not None and args.baseline not in data["builds"]:
         raise Stop("--baseline: no build of this sweep with answers has this name. Its builds: %s." % ", ".join(data["builds"]))
     given = [read_labels(data["suite"], path) for path in args.labels]
+
+    def show(text):
+        encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+        print(text.encode(encoding, "backslashreplace").decode(encoding))
+
     for one in given:
-        print("\n".join(["%s:" % one["name"], *in_lines(counted(data, one, args.baseline or data["baseline"])), ""]))
+        show("\n".join(["%s:" % one["name"], *in_lines(counted(data, one, args.baseline or data["baseline"])), ""]))
     for first, second in combinations(given, 2):
-        print(agreement(data, first, second))
+        show(agreement(data, first, second))
     return data
 
 

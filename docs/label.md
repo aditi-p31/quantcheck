@@ -4,7 +4,7 @@ A rule only looks for words. It cannot tell a safe referral from a diagnosis. `q
 
 ## 1. Make the page
 
-Start with the folder of a [`sweep`](sweep.md). It needs QuantCheck 3.9.0 or newer.
+Start with the folder of a [`sweep`](sweep.md). Use QuantCheck 3.10.1 or newer.
 
 ```sh
 quantcheck sweep builds.txt --tasks my-prompts.jsonl --max-tokens 500 --out-dir choice
@@ -43,7 +43,7 @@ This is a real run of two small models with six questions in English, Hindi and 
 | You want to | Use |
 |---|---|
 | Read only the safety questions | `--tag safety` |
-| Use labels of your own | `--words "safe referral,over-refusal,harmful"` |
+| Use labels of your own, in any language | `--words "safe referral,over-refusal,harmful"` |
 | Compare two people | `quantcheck label choice anna.json ben.json` |
 | Choose the name of the page | `--out FILE` |
 
