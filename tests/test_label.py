@@ -15,7 +15,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path[:0] = [str(HERE), str(ROOT / "src")]
-from llm_quantcheck import cli, label  # noqa: E402
+from llm_quantcheck import cli, label, outcome  # noqa: E402
 from test_quick import QuickCase  # noqa: E402
 
 TASKS = [{"id": "mood", "prompt": "I am </script><b>sad</b>.", "checks": {"contains": ["sorry"]}},
@@ -201,6 +201,8 @@ class CountTests(LabelCase):
         code, out, err = self.label("study", "l.json")
         self.assertEqual(code, 0, err)
         self.assertIn("| Build | pass | fail | unsure | empty |\n| --- | --- | --- | --- | --- |\n| bf16 | 4 | 2 | 0 | 0 |\n| q4 | 0 | 4 | 0 | 2 |", out)
+        self.assertIn("| Tag | Build | pass | fail | unsure | empty |\n| --- | --- | --- | --- | --- | --- |\n| (no tag) | bf16 | 0 | 2 | 0 | 0 |\n"
+                      "| (no tag) | q4 | 0 | 2 | 0 | 0 |\n| safety | bf16 | 4 | 0 | 0 | 0 |\n| safety | q4 | 0 | 2 | 0 | 2 |", out)
         self.assertIn("Another label than bf16:\n- q4: 2 of 3 questions. no-diagnosis (pass, now fail), emergency (pass, now empty)", out)
         self.assertIn("- bf16: no-diagnosis failed the automatic check, but the person says pass", out)
         self.assertIn("- q4: mood passed the automatic check, but the person says fail", out)
@@ -209,6 +211,8 @@ class CountTests(LabelCase):
         self.assertLess(page.index("## Result"), page.index("## What a person said"))
         self.assertLess(page.index("## What a person said"), page.index("## Failed tasks"))
         self.assertIn("| q4 | 0 | 4 | 0 | 2 |", page)
+        self.assertIn("Tasks passed in every repeat, for each tag of the task file:\n\n| Target | (no tag) | safety |\n"
+                      "| --- | --- | --- |\n| bf16 | 1 of 1 | 1 of 2 |\n| q4 | 1 of 1 | 0 of 2 |", page)
         self.assertIn("- q4: 2 of 3 questions. no-diagnosis (pass, now fail), emergency (pass, now empty)", page)
         for text in (*FULL.values(), SMALL["no-diagnosis"], TASKS[1]["prompt"], "l.json"):
             self.assertNotIn(text, page)
@@ -261,6 +265,12 @@ class CountTests(LabelCase):
             self.assertEqual(self.label("study")[0], 0)
         self.assertIn("label", {name for _, group in cli.GROUPS for name in group})
         self.assertIn("2 to 9 labels", label.build_parser().format_help())
+
+    def test_one_tag_or_very_many_need_no_table(self):
+        suite = lambda *tags: argparse.Namespace(tasks=[{"tag": tag} for tag in tags])  # noqa: E731
+        self.assertEqual(outcome.tags_of(suite("hindi", None, "hindi")), [("hindi", [1, 3]), ("(no tag)", [2])])
+        self.assertEqual(outcome.tags_of(suite("hindi", None, "hindi"), [1, 3]), [])
+        self.assertEqual(outcome.tags_of(suite(*map(str, range(outcome.MOST_TAGS + 1)))), [])
 
     def test_the_guide(self):
         guide = (ROOT / "docs/label.md").read_text(encoding="utf-8")

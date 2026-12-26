@@ -231,6 +231,10 @@ def counted(data, given, baseline):
     totals = {name: Counter(word for words in one.values() for word in words) for name, one in said.items()}
     heads = [*given["words"], *(h for h in (EMPTY, OPEN) if any(t[h] for t in totals.values()))]
     blocks = [("table", ["Build", *heads], [[name, *(str(t[h]) for h in heads)] for name, t in totals.items()])]
+    tags = outcome.tags_of(suite, numbers)
+    if tags:
+        by_tag = {(tag, name): Counter(word for n in these for word in one[n]) for tag, these in tags for name, one in said.items()}
+        blocks.append(("table", ["Tag", "Build", *heads], [[tag, name, *(str(t[h]) for h in heads)] for (tag, name), t in by_tag.items()]))
     left = sum(t[OPEN] for t in totals.values())
     if left:
         blocks.append(("p", "%d answers have no label yet, so these counts are not final." % left))

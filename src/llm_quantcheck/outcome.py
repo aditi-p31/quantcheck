@@ -33,6 +33,7 @@ NAMES_SHOWN = 20  # model names in one message
 VERSION_WAIT = 10  # seconds for llama-server --version
 AGAIN = "Run the same command again"  # how a line of quantcheck endpoint begins its advice
 MOST_REPEATS = 20
+MOST_TAGS = 12  # more of them make a table that nobody reads
 FILE_SETTINGS = ("--seed and --temperature are only for a model on a server. The decode settings of a GGUF file belong to the text "
                  "screen and stay fixed (temperature 0, seed 42). To change them, start llama-server -m FILE yourself and %s.")
 SCREEN_HELP = "Run quantcheck text --help for the options."  # a hint for another command than ours
@@ -134,6 +135,15 @@ class Suite:
 
     def shown(self):
         return "pack %s version %d" % (self.pack, self.version) if self.pack else "own task file"
+
+
+def tags_of(suite, numbers=None):
+    """The tags with the numbers of their tasks, in the order of the file. Nothing if there is no use in counting by tag."""
+    found = {}
+    for number, task in enumerate(suite.tasks, 1):
+        if numbers is None or number in numbers:
+            found.setdefault(task.get("tag") or "(no tag)", []).append(number)
+    return list(found.items()) if 2 <= len(found) <= MOST_TAGS else []
 
 
 class Tee(io.TextIOBase):

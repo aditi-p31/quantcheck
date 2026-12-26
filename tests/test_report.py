@@ -177,7 +177,7 @@ class SweepTests(ReportCase):
                  "1 of 2 targets is flagged: q4-k-m. The limits: no task may fail that passed in the baseline f16.",
                  "q4-k-m, broken: 2 tasks newly failed against the baseline in at least one repeat.",
                  "With 3 repeats, a target is flagged if any of its repeats breaks a limit.", "22 of 22 in all 3 repeats",
-                 "counts only", "20 to 21 of 22", "Failed tasks", "last-word (tag: system_ignored)", "What color is grass?",
+                 "counts only", "20 to 21 of 22", "for each tag of the task file:", "wrong_language", "Failed tasks", "last-word (tag: system_ignored)", "What color is grass?",
                  "End every answer with the word OVER", "q4-k-m failed in 1 of 3 repeats (newly failed against the baseline)", "contains: a needed text is missing.",
                  "birds-left (tag: arithmetic)", "There are 20 birds", "failed in 3 of 3 repeats",
                  "Tasks whose result changed between the repeats", "f16: no task changed its result, all 3 repeats gave the same 22 answers.",
@@ -329,7 +329,7 @@ class SweepTests(ReportCase):
         self.assertNotRegex("\n".join(outside), r"<(?!/?$)|(?<!\\)\[l\]|(?m:^# Head)")
         for line in outside:
             if line.startswith("|"):  # no value adds a cell
-                self.assertIn(len(re.findall(r"(?<!\\)\|", line)), (3, 5, 6))
+                self.assertIn(len(re.findall(r"(?<!\\)\|", line)), (3, 5, 6, len(report.outcome.tags_of(data["suite"])) + 2))
 
 
 class QuickTests(ReportCase):

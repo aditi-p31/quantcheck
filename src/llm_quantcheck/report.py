@@ -330,6 +330,14 @@ def result_words(data):
     return lines
 
 
+def by_tag(target, tags):
+    """How many tasks of each tag one target passed. A task with repeats has to pass each time."""
+    if target["row"]["state"] != "answered":
+        return ["-"] * len(tags)
+    failed = {found["number"] for found in target["failures"]}
+    return ["%d of %d" % (len(set(these) - failed), len(these)) for _, these in tags]
+
+
 def task_blocks(data, include_prompts, include_answers):
     suite, blocks, number_of = data["suite"], [], {}
     for target in data["targets"]:
@@ -668,6 +676,10 @@ def page(data, include_prompts=False, include_answers=False, sequences=None, lab
         why = ["%s: %s" % (row["label"], row["reason"]) for row in rows if row["reason"]]
         blocks += [("list", why)] if why else []
         blocks += retention_blocks(data)
+    tags = outcome.tags_of(suite)
+    if tags:
+        blocks += [("p", "Tasks passed%s, for each tag of the task file:" % (" in every repeat" if times > 1 else "")),
+                   ("table", ["Target", *(tag for tag, _ in tags)], [[t["label"], *by_tag(t, tags)] for t in data["targets"]])]
     blocks += literal_blocks(data)
     blocks += caption_blocks(data, sequences)
     blocks += [("h2", "Failed tasks"), *task_blocks(data, include_prompts, include_answers)]
