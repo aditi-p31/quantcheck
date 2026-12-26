@@ -1,6 +1,7 @@
 """quantcheck label on the folders of stand-in runs. No model, no download, no browser."""
 import argparse
 from base64 import b64encode
+import csv
 from hashlib import sha256
 import json
 import os
@@ -130,6 +131,28 @@ class PageTests(LabelCase):
             self.assertEqual(code, 0, err)
             self.assertIn("| bf16 | 1 | 0 | 0 | 1 |", out)
             self.assertIn("| q4 | 0 | 1 | 0 | 1 |", out)
+
+    def test_a_labels_file_of_an_older_page_still_counts_the_question_with_only_empty_answers(self):
+        self.sweep(bf16=dict(FULL, emergency=" "), q4=SMALL)
+        self.label("study")
+        said = {FULL["mood"]: "pass", FULL["no-diagnosis"]: "pass", SMALL["no-diagnosis"]: "fail"}
+        self.save("new.json", said)
+        self.save("old.json", said, questions=[1, 2])
+        new, old = (self.label("study", name)[1] for name in ("new.json", "old.json"))
+        self.assertIn("| bf16 | 2 | 0 | 0 | 1 |", old)
+        self.assertEqual(new.replace("new.json", ""), old.replace("old.json", ""))
+        self.save("one.json", said, questions=[2])
+        self.assertNotIn("empty", self.label("study", "one.json")[1])
+
+    def test_the_labels_and_the_table_of_the_sweep_count_the_same_empty_answers(self):
+        self.sweep(bf16=dict(FULL, emergency=""), q4=dict(SMALL, mood=" "), q8=dict(FULL, emergency=""))
+        self.label("study")
+        self.save("l.json", {})
+        with open("study/table.csv", encoding="utf-8", newline="") as f:
+            table = {row["label"]: row["empty_answers"] for row in csv.DictReader(f)}
+        lines = [line.split("|")[1:-1] for line in self.label("study", "l.json")[1].splitlines() if line.startswith("| ")]
+        place = [head.strip() for head in lines[0]].index("empty")
+        self.assertEqual({one[0].strip(): one[place].strip() for one in lines[2:]}, table)
 
     def test_empty_selection_still_has_no_labels_to_collect(self):
         self.sweep(q4=dict(SMALL, **{"no-diagnosis": ""}))

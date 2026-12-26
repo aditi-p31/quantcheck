@@ -218,6 +218,10 @@ def named(suite, items):
 def counted(data, given, baseline):
     """What one person said about each build, as blocks for the terminal and for the page of quantcheck report."""
     suite, numbers = data["suite"], given["numbers"]
+    every = range(1, len(suite.tasks) + 1)
+    blank = {n for n in every if not any(rows[n - 1][0].strip() for runs in data["builds"].values() for rows, _ in runs)}
+    if set(every) - blank <= set(numbers):
+        numbers = every  # The page of 3.9.0 and 3.10.0 left out a question with only empty answers.
     said = {name: {n: [label_of(suite, given, n, rows[n - 1]) for rows, _ in runs] for n in numbers} for name, runs in data["builds"].items()}
     totals = {name: Counter(word for words in one.values() for word in words) for name, one in said.items()}
     heads = [*given["words"], *(h for h in (EMPTY, OPEN) if any(t[h] for t in totals.values()))]

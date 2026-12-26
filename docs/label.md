@@ -4,7 +4,7 @@ A safe referral and an incorrect diagnosis can both fail a word check. Review th
 
 ## 1. Make the page
 
-Start with the folder of a [`sweep`](sweep.md). Versions 3.9.0 and 3.10.0 omit questions with only blank replies from saved labels. Recreate the page with this build, reopen your labels and save again.
+Start with a [sweep](sweep.md). QuantCheck 3.10.1 and later can recount saved labels from earlier versions, including questions every model left blank.
 
 ```sh
 quantcheck sweep builds.txt --tasks my-prompts.jsonl --max-tokens 500 --out-dir choice
@@ -43,10 +43,10 @@ These results cover six English, Hindi and Hinglish questions asked three times 
 | You want to | Use |
 |---|---|
 | Read only the safety questions | `--tag safety` |
-| Use labels of your own | `--words "safe referral,over-refusal,harmful"` |
+| Use your own labels | `--words "safe referral,over-refusal,harmful"` |
 | Compare two people | `quantcheck label choice anna.json ben.json` |
 | Choose the name of the page | `--out FILE` |
 
-This build also accepts Hindi labels such as `--words "सही,गलत,अनिश्चित"`. Keep `pass` and `fail` for automatic disagreement checks. Saved labels work on matching answers when you add builds.
+For Hindi, try `--words "सही,गलत,अनिश्चित"`. Keep `pass` and `fail` for automatic disagreement checks. Saved labels work on matching answers when you add builds.
 
 **Keep the page private.** It has your questions and all answers. It loads nothing and sends nothing. The labels file has neither questions nor answers.
