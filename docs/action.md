@@ -21,7 +21,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
-      - uses: aditi-p31/quantcheck@v3.10.1
+      - uses: aditi-p31/quantcheck@v3.11.0
         with:
           check: text
           tasks: checks/tasks.jsonl
@@ -29,7 +29,7 @@ jobs:
           min-passed: 14
 ```
 
-For a fixed copy, use the 40 digits of a commit in place of `v3.10.1`. The number 14 is an example. Choose yours before you see the results.
+For a fixed copy, use the 40 digits of a commit in place of `v3.11.0`. The number 14 is an example. Choose yours before you see the results.
 
 ## What you give it
 
