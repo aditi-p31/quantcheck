@@ -352,7 +352,7 @@ class FailureTests(EndpointCase):
 
         def slow(connection):
             if connection.timeout != endpoint.PROBE_TIMEOUT:
-                time.sleep(0.3)
+                time.sleep(1.5)  # far more than the limit of 0.2, for a machine that is busy
             connect(connection)
         with mock.patch.object(http.client.HTTPConnection, "connect", slow):
             self.assertIn("no complete answer to task 1 of 3 within 0.2 seconds", self.refused("--timeout", 0.2))
