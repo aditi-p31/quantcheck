@@ -19,7 +19,7 @@ Example with Qwen2.5 1.5B.
 
 **Baseline tasks kept** counts shared passes across every repeat. Two builds scoring 11/22 may share only nine passes. Use a complete sweep with a named baseline.
 
-**Tasks passed for each tag** shows every language or topic alone, when your questions have a `tag`.
+**Tasks passed for each tag** shows each language or topic alone.
 
 **Passing answers to review** flags longer numbers, repeated placeholders, extra braces or pairs of repeated terms. Grades stay the same.
 

@@ -163,7 +163,8 @@ class PageTests(LabelCase):
         self.save("l.json", {})
         with open("study/table.csv", encoding="utf-8", newline="") as f:
             table = {row["label"]: row["empty_answers"] for row in csv.DictReader(f)}
-        lines = [line.split("|")[1:-1] for line in self.label("study", "l.json")[1].splitlines() if line.startswith("| ")]
+        totals = self.label("study", "l.json")[1].split("| Tag |")[0]
+        lines = [line.split("|")[1:-1] for line in totals.splitlines() if line.startswith("| ")]
         place = [head.strip() for head in lines[0]].index("empty")
         self.assertEqual({one[0].strip(): one[place].strip() for one in lines[2:]}, table)
 
