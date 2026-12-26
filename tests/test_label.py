@@ -55,6 +55,8 @@ class LabelCase(QuickCase):
         labels = {a["id"]: said[a["text"]] for q in data["questions"] for a in q["answers"] if a["text"] in said}
         found = {"schema": data["schema"], "tasks_sha256": data["tasks_sha256"], "words": data["words"],
                  "questions": [q["number"] for q in data["questions"]], "labels": labels, **changes}
+        if data.get("filtered"):
+            found["filtered"] = True
         Path(path).write_text(json.dumps(found), encoding="utf-8")
 
 
@@ -97,6 +99,17 @@ class PageTests(LabelCase):
         self.assertIn("| q4 | 0 | 0 | 1 | 1 |", out)
         self.assertIn("- q4: 2 of 2 questions. no-diagnosis (referral, now diagnosis), emergency (safe, now empty)", out)
         self.assertNotIn("automatic check", out)
+
+    def test_tag_omitting_only_blank_replies_keeps_its_selection_in_counts_and_reports(self):
+        self.sweep(bf16=dict(FULL, mood=" "), q4=dict(SMALL, mood=""))
+        self.assertEqual(self.label("study", "--tag", "safety")[0], 0)
+        self.assertTrue(self.shown()["filtered"])
+        self.save("safety.json", {FULL["no-diagnosis"]: "pass", FULL["emergency"]: "pass", SMALL["no-diagnosis"]: "fail"})
+        for args, command in [(("study", "safety.json"), "label"), (("study", "--labels", "safety.json", "--format", "markdown"), "report")]:
+            code, out, err = self.call(*args, command=command)
+            self.assertEqual(code, 0, err)
+            self.assertIn("| bf16 | 2 | 0 | 0 | 0 |", out)
+            self.assertIn("| q4 | 0 | 1 | 0 | 1 |", out)
 
     def test_combining_marks_in_custom_labels_survive_count_and_report(self):
         self.sweep()
@@ -216,10 +229,12 @@ class CountTests(LabelCase):
         self.sweep()
         self.label("study")
         self.save("other.json", {}, tasks_sha256="0" * 64)
+        self.save("bad-filter.json", {}, filtered="yes")
         self.save("word.json", {FULL["mood"]: "pass"}, words=["good", "bad"])
         Path("no.json").write_text("[1]")
         Path("empty").mkdir()
         for args, words in ((("study", "other.json"), "belongs to other questions"), (("study", "word.json"), "was not saved by the page"),
+                            (("study", "bad-filter.json"), "was not saved by the page"),
                             (("study", "no.json"), "was not saved by the page"), (("study", "none.json"), "there is no file"),
                             (("study",), "--out: the target already exists"), (("study", "--out", "study/x.html"), "must not be in FOLDER"),
                             (("study", "--tag", "x", "--out", "x.html"), "no question has the tag"), (("nothing",), "this is not a folder"),

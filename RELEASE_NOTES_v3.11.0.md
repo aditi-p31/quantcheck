@@ -15,4 +15,4 @@ quantcheck flicker captions --tasks builtin:translation
 - **Comparisons.** See which baseline passes survived every repeat, which answers changed despite keeping the same grade and which passing replies warrant a closer look. These indicators leave the grades unchanged.
 - **Tools.** Use [`exact`](docs/tools.md#your-own-tools) to require a specific reply without a tool call. Use `--reported-model` to check the model name returned by a server.
 
-Existing sweep labels, including the blank-answer fix in 3.10.1, still work. Earlier custom sweeps and repeated runs stay custom. A single quick record matching a bundled task file byte for byte will show the public questions in its report.
+Existing sweep labels still work. New [filtered reviews](docs/label.md) keep their exact selection even when every excluded answer was blank. Earlier custom sweeps and repeated runs stay custom. A single quick record matching a bundled task file byte for byte will show the public questions in its report.

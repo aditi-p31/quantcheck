@@ -71,7 +71,7 @@ function show() {
 $('back').onclick = () => go(at - 1); $('on').onclick = () => go(at + 1); $('skip').onclick = next;
 $('save').onclick = () => {
   const link = node('a', ''), text = JSON.stringify({schema: data.schema, tasks_sha256: data.tasks_sha256, words: data.words,
-    questions: all.map(q => q.number), labels}, null, 1);
+    questions: all.map(q => q.number), filtered: data.filtered, labels}, null, 1);
   link.href = URL.createObjectURL(new Blob([text], {type: 'application/json'})); link.download = 'labels.json'; link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 5000);
   $('note').textContent = 'Saved as labels.json in your downloads. To count them: quantcheck label FOLDER labels.json'
@@ -180,6 +180,8 @@ def questions_in(data, tags):
 
 def page(suite, words, questions):
     payload = {"schema": SCHEMA, "tasks_sha256": suite.sha256, "words": words, "questions": questions}
+    if len(questions) < len(suite.tasks):
+        payload["filtered"] = True
     parts = {"HASH": b64encode(sha256(SCRIPT.encode("utf-8")).digest()).decode("ascii"), "SCRIPT": SCRIPT,
              "DATA": json.dumps(payload).replace("<", "\\u003c")}
     return re.sub("@(HASH|SCRIPT|DATA)@", lambda m: parts[m[1]], PAGE)
@@ -194,7 +196,8 @@ def read_labels(suite, path):
     try:
         found = card.parse(card.decode(card.read(path, name), name))
         words, labels, numbers = found["words"], found["labels"], found["questions"]
-        good = (found["schema"] == SCHEMA and check_words(words) and set(labels.values()) <= set(words)
+        filtered = found.get("filtered", False)
+        good = (type(filtered) is bool and found["schema"] == SCHEMA and check_words(words) and set(labels.values()) <= set(words)
                 and all(type(n) is int and 1 <= n for n in numbers))
     except (card.Refused, KeyError, TypeError, AttributeError, argparse.ArgumentTypeError):
         good = False
@@ -202,7 +205,7 @@ def read_labels(suite, path):
         raise Stop("LABELS: %s was not saved by the page of quantcheck label." % ascii(name))
     if found["tasks_sha256"] != suite.sha256 or max(numbers, default=0) > len(suite.tasks):
         raise Stop("LABELS: %s belongs to other questions than this sweep." % ascii(name))
-    return {"name": name, "words": words, "labels": labels, "numbers": sorted(set(numbers))}
+    return {"name": name, "words": words, "labels": labels, "numbers": sorted(set(numbers)), "filtered": filtered}
 
 
 def label_of(suite, given, number, answer):
@@ -218,10 +221,12 @@ def named(suite, items):
 def counted(data, given, baseline):
     """What one person said about each build, as blocks for the terminal and for the page of quantcheck report."""
     suite, numbers = data["suite"], given["numbers"]
-    every = range(1, len(suite.tasks) + 1)
-    blank = {n for n in every if not any(rows[n - 1][0].strip() for runs in data["builds"].values() for rows, _ in runs)}
-    if set(every) - blank <= set(numbers):
-        numbers = every  # The page of 3.9.0 and 3.10.0 left out a question with only empty answers.
+    # Older pages skipped entirely blank questions. An explicit tag selection must stay exact.
+    if not given.get("filtered") and len(numbers) < len(suite.tasks):
+        every = range(1, len(suite.tasks) + 1)
+        missing = set(every) - set(numbers)
+        if not any(rows[n - 1][0].strip() for runs in data["builds"].values() for rows, _ in runs for n in missing):
+            numbers = every
     said = {name: {n: [label_of(suite, given, n, rows[n - 1]) for rows, _ in runs] for n in numbers} for name, runs in data["builds"].items()}
     totals = {name: Counter(word for words in one.values() for word in words) for name, one in said.items()}
     heads = [*given["words"], *(h for h in (EMPTY, OPEN) if any(t[h] for t in totals.values()))]

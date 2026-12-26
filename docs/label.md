@@ -4,7 +4,7 @@ A safe referral and an incorrect diagnosis can both fail a word check. Review th
 
 ## 1. Make the page
 
-Start with a [sweep](sweep.md). QuantCheck 3.10.1 and later can recount saved labels from earlier versions, including questions every model left blank.
+Start with a [sweep](sweep.md). Older labels still work. If a tag filter excluded only blank replies, reopen the labels on a newly filtered page and save again.
 
 ```sh
 quantcheck sweep builds.txt --tasks my-prompts.jsonl --max-tokens 500 --out-dir choice
