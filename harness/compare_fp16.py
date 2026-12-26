@@ -50,7 +50,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import gguf_meta  # noqa: E402
 
-VERSION = "3.10.1"
+VERSION = "3.11.0"
 DEFAULT_CHUNKS = 20
 DEFAULT_CTX = 512
 DEFAULT_THRESHOLD = 10.0
