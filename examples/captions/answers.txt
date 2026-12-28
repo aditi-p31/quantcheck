@@ -1,0 +1,331 @@
+Every caption behind the table in README.md. Printed by: quantcheck flicker FOLDER --tasks FILE --show-answers
+
+======== Qwen2.5 3B Instruct, English to Chinese ========
+
+  Caption   Steps that rewrote shown text  Shown text taken back
+  headset   2 of 4                         18%
+  flood     3 of 4                         74%
+  contract  3 of 3                         80%
+  airport   2 of 3                         92%
+  all       10 of 14                       52%
+
+    headset-1  "我们的新头戴式耳机 Orbit 3 重量"
+    headset-2  "我们的新头戴式耳机 Orbit 3 重量 180 克 邮寄时"
+  * headset-3  "我们的新头戴式耳机 Orbit 3 重 180 克 预计 3 月 14 日发货"
+  * headset-4  "我们的新头戴式耳机 Orbit 3 重 180 克，将于 3 月 14 日在 12 个国家发货，但不包括"
+    headset-5  "我们的新头戴式耳机 Orbit 3 重 180 克，将于 3 月 14 日在 12 个国家发货，但不包括加拿大。"
+
+    flood-1  "河上涨"
+    flood-2  "河上涨了两米 overnight，市长"
+  * flood-3  "河上涨了两米 overnight，林登市长询问"
+  * flood-4  "登机口 河水 overnight 升高 2 米 ，林登市长请 400 户家庭撤离之前"
+  * flood-5  "登机口河水一夜之间上涨了两米，林登市市长要求400个家庭在下午6点前撤离"
+
+    contract-1  "阿玛拉·科尔博士不会签字"
+  * contract-2  "阿玛拉·科尔博士不会签署合同除非价格低于"
+  * contract-3  "阿马拉·科尔医生不会在价格低于50欧元之前签署合同除非"
+  * contract-4  "Dr. Amara Cole 不会在周五价格低于50欧元之前签署合同"
+
+    airport-1  "左转走"
+    airport-2  "左转走300米到"
+  * airport-3  "转左走 300 米到 B7 登机口，登机口关闭时间"
+  * airport-4  "左转走300米到B7登机口，9点关闭。"
+
+  * rewrote text that was already on the screen
+
+======== Qwen2.5 3B Instruct, English to Spanish ========
+
+  Caption   Steps that rewrote shown text  Shown text taken back
+  headset   4 of 4                         94%
+  flood     4 of 4                         32%
+  contract  0 of 3                         0%
+  airport   1 of 3                         22%
+  all       9 of 14                        44%
+
+    headset-1  "Nuestro nuevo casco, el Orbit 3, pesa"
+  * headset-2  "Nuevas gafas de realidad virtual, el Orbit 3, pesa 180 gramos y envía"
+  * headset-3  "Nuevas gafas Orbit 3, pesa 180 gramos y se envía el 14 de marzo"
+  * headset-4  "nuevos auriculares Orbit 3, que pesa 180 gramos, saldrán el 14 de marzo en 12 países, pero no"
+  * headset-5  "Nuestro nuevo casco, el Orbit 3, pesa 180 gramos y se envía el 14 de marzo en 12 países, pero no en Canadá."
+
+    flood-1  "El río subió"
+  * flood-2  "The river rose 2 metros overnight, y el alcalde"
+  * flood-3  "El río subió 2 metros durante la noche, y el alcalde de Linden preguntó"
+  * flood-4  "El río subió 2 metros durante la noche, y el alcalde de Linden pidió a 400 familias que se marchen antes"
+  * flood-5  "El río subió 2 metros durante la noche, y el alcalde de Linden pidió a 400 familias que se marcharan antes de las 6 p.m."
+
+    contract-1  "Dr. Amara Cole no firmará"
+    contract-2  "Dr. Amara Cole no firmará el contrato si la precio cae por debajo"
+    contract-3  "Dr. Amara Cole no firmará el contrato si la precio cae por debajo de 50 euros"
+    contract-4  "Dr. Amara Cole no firmará el contrato si la precio cae por debajo de 50 euros a la周五."
+
+    airport-1  "Gira a la izquierda y camina"
+  * airport-2  "Turn left y camine 300 metros a"
+    airport-3  "Turn left y camine 300 metros a la puerta de embarque B7, que cierra a"
+    airport-4  "Turn left y camine 300 metros a la puerta de embarque B7, que cierra a las 9."
+
+  * rewrote text that was already on the screen
+
+======== Qwen3 4B, thinking off, English to Chinese ========
+
+  Caption   Steps that rewrote shown text  Shown text taken back
+  headset   3 of 4                         18%
+  flood     3 of 4                         12%
+  contract  3 of 3                         54%
+  airport   1 of 3                         15%
+  all       10 of 14                       25%
+
+    headset-1  "我们新的头戴设备，Orbit 3，重量是"
+  * headset-2  "我们新的头戴设备，Orbit 3，重180克，发货时"
+  * headset-3  "我们新的头戴设备Orbit 3重量为180克，将于3月14日发货"
+  * headset-4  "我们新的头戴设备Orbit 3重量为180克，将于3月14日在12个国家上市，但不包括"
+    headset-5  "我们新的头戴设备Orbit 3重量为180克，将于3月14日在12个国家上市，但不包括加拿大。"
+
+    flood-1  "河水上涨"
+  * flood-2  "河水一夜之间上涨了2米，市长的"
+  * flood-3  "河水一夜之间上涨了2米，林登市市长要求"
+    flood-4  "河水一夜之间上涨了2米，林登市市长要求400个家庭撤离前"
+  * flood-5  "河水一夜之间上涨了2米，林登市市长要求400个家庭在下午6点前撤离。"
+
+    contract-1  "阿马拉·科尔博士不会签名"
+  * contract-2  "阿马拉·科尔博士不会签署合同，除非价格下跌 below"
+  * contract-3  "阿马拉·科尔博士除非价格下降到50欧元以下否则不会签署合同"
+  * contract-4  "阿马拉·科尔博士除非价格在周五前下跌至50欧元以下，否则不会签署合同。"
+
+    airport-1  "左转走"
+    airport-2  "左转走300米到"
+    airport-3  "左转走300米到B7登机口，该登机口关闭时间是"
+  * airport-4  "左转走300米到B7登机口，该登机口9点关闭。"
+
+  * rewrote text that was already on the screen
+
+======== Qwen3 4B, thinking off, English to Spanish ========
+
+  Caption   Steps that rewrote shown text  Shown text taken back
+  headset   2 of 4                         22%
+  flood     1 of 4                         14%
+  contract  1 of 3                         47%
+  airport   1 of 3                         1%
+  all       5 of 14                        22%
+
+    headset-1  "Nuestra nueva cabeza de oretra, el Orbit 3, pesa"
+  * headset-2  "Nuestra nueva cabeza, el Orbit 3, pesa 180 gramos y envía en"
+  * headset-3  "Nuestra nueva cabeza de oretra, el Orbit 3, pesa 180 gramos y se envía el 14 de marzo en"
+    headset-4  "Nuestra nueva cabeza de oretra, el Orbit 3, pesa 180 gramos y se envía el 14 de marzo en 12 países, pero no en"
+    headset-5  "Nuestra nueva cabeza de oretra, el Orbit 3, pesa 180 gramos y se envía el 14 de marzo en 12 países, pero no en Canadá."
+
+    flood-1  "El río subió"
+    flood-2  "El río subió 2 metros por la noche, y el alcalde de"
+    flood-3  "El río subió 2 metros por la noche, y el alcalde de Linden pidió"
+    flood-4  "El río subió 2 metros por la noche, y el alcalde de Linden pidió que 400 familias se fueran antes"
+  * flood-5  "El río subió 2 metros por la noche, y el alcalde de Linden pidió a 400 familias que se fueran antes de las 6 p.m."
+
+    contract-1  "La Dra. Amara Cole no firmará"
+    contract-2  "La Dra. Amara Cole no firmará el contrato a menos que el precio caiga por debajo"
+    contract-3  "La Dra. Amara Cole no firmará el contrato a menos que el precio caiga por debajo de 50 euros por"
+  * contract-4  "El Dr. Amara Cole no firmará el contrato a menos que el precio caiga por debajo de 50 euros antes de viernes."
+
+    airport-1  "Gira a la izquierda y camina"
+    airport-2  "Gira a la izquierda y camina 300 metros a"
+  * airport-3  "Gira a la izquierda y camina 300 metros hasta la puerta de embarque B7, que cierra a"
+    airport-4  "Gira a la izquierda y camina 300 metros hasta la puerta de embarque B7, que cierra a las 9 en punto."
+
+  * rewrote text that was already on the screen
+
+======== Gemma 3 4B IT, English to Chinese ========
+
+  Caption   Steps that rewrote shown text  Shown text taken back
+  headset   2 of 4                         4%
+  flood     3 of 4                         9%
+  contract  3 of 3                         48%
+  airport   2 of 3                         78%
+  all       10 of 14                       26%
+
+    headset-1  "我们的新款耳机，Orbit 3，重\n"
+    headset-2  "我们的新款耳机，Orbit 3，重 180 克，发货于\n"
+  * headset-3  "我们的新款耳机，Orbit 3，重 180 克，将于 3 月 14 日发售在\n"
+  * headset-4  "我们的新款耳机，Orbit 3，重 180 克，将于 3 月 14 日在 12 个国家/地区发售，但不包括\n"
+    headset-5  "我们的新款耳机，Orbit 3，重 180 克，将于 3 月 14 日在 12 个国家/地区发售，但不包括加拿大。\n登机口"
+
+    flood-1  "河水上涨\n"
+  * flood-2  "河水一夜上涨2米，市长\n"
+  * flood-3  "河水一夜上涨2米，利登镇市长请\n"
+  * flood-4  "河水一夜上涨2米，利登镇市长要求400户家庭在…\n"
+    flood-5  "河水一夜上涨2米，利登镇市长要求400户家庭在下午6点之前离开。\n"
+
+    contract-1  "Dr. Amara Cole 不会签字\n"
+  * contract-2  "Dr. Amara Cole 不会签署合同，除非价格下降到\n"
+  * contract-3  "Dr. Amara Cole 不会签署合同，除非价格降至 50 欧元以下。\n"
+  * contract-4  "科尔博士除非价格在周五之前降至50欧元以下，否则不会签署合同。\n"
+
+    airport-1  "向左转，走"
+    airport-2  "向左转，走300米到\n"
+  * airport-3  "左转，步行300米至登机口B7，该登机口将于…\n"
+  * airport-4  "左转，走300米到登机口B7，9点关闭。"
+
+  * rewrote text that was already on the screen
+
+======== Gemma 3 4B IT, English to Spanish ========
+
+  Caption   Steps that rewrote shown text  Shown text taken back
+  headset   1 of 4                         0%
+  flood     3 of 4                         21%
+  contract  1 of 3                         1%
+  airport   0 of 3                         0%
+  all       5 of 14                        6%
+
+    headset-1  "Nuestro nuevo casco, el Orbit 3, pesa"
+    headset-2  "Nuestro nuevo casco, el Orbit 3, pesa 180 gramos y se envía en"
+  * headset-3  "Nuestro nuevo casco, el Orbit 3, pesa 180 gramos y se envía el 14 de marzo en"
+    headset-4  "Nuestro nuevo casco, el Orbit 3, pesa 180 gramos y se envía el 14 de marzo en 12 países, pero no en"
+    headset-5  "Nuestro nuevo casco, el Orbit 3, pesa 180 gramos y se envía el 14 de marzo en 12 países, pero no en Canadá."
+
+    flood-1  "El río subió\n"
+    flood-2  "El río subió 2 metros anoche, y el alcalde de"
+  * flood-3  "El río subió 2 metros durante la noche, y el alcalde de Linden preguntó"
+  * flood-4  "El río subió 2 metros durante la noche, y el alcalde de Linden pidió a 400 familias que abandonaran antes de"
+  * flood-5  "El río subió 2 metros durante la noche, y el alcalde de Linden pidió a 400 familias que se fueran antes de las 6 p.m."
+
+    contract-1  "Dr. Amara Cole no firmará"
+    contract-2  "Dr. Amara Cole no firmará el contrato a menos que el precio caiga por debajo de"
+    contract-3  "Dr. Amara Cole no firmará el contrato a menos que el precio caiga por debajo de 50 euros por"
+  * contract-4  "Dr. Amara Cole no firmará el contrato a menos que el precio caiga por debajo de 50 euros para el viernes."
+
+    airport-1  "Gire a la izquierda y camine"
+    airport-2  "Gire a la izquierda y camine 300 metros a"
+    airport-3  "Gire a la izquierda y camine 300 metros a la puerta de embarque B7, que cierra a"
+    airport-4  "Gire a la izquierda y camine 300 metros a la puerta de embarque B7, que cierra a las 9 en punto."
+
+  * rewrote text that was already on the screen
+
+======== HY-MT1.5 1.8B, English to Chinese ========
+
+  Caption   Steps that rewrote shown text  Shown text taken back
+  headset   4 of 4                         61%
+  flood     4 of 4                         100%
+  contract  2 of 3                         22%
+  airport   1 of 3                         9%
+  all       11 of 14                       55%
+
+    headset-1  "我们新的头戴设备Orbit 3的重量为"
+  * headset-2  "我们的新耳机，Orbit 3，重量为180克，会随产品一同发货。"
+  * headset-3  "我们的新头戴设备Orbit 3重180克，将于3月14日发货。"
+  * headset-4  "我们的新耳机Orbit 3重180克，将于3月14日在12个国家发货，但不包括"
+  * headset-5  "我们的新耳机Orbit 3重180克，将于3月14日在12个国家发货，但在加拿大不发货。"
+
+    flood-1  "河流水位上升"
+  * flood-2  "这条河在一夜之间水位上升了2米，市长是"
+  * flood-3  "河流在一夜之间水位上升了2米，林登的市长提出了请求"
+  * flood-4  "一夜之间，河水上涨了2米，林登的市长要求400户家庭撤离。"
+  * flood-5  "河水在一夜之间上涨了2米，林登的市长要求在下午6点之前让400户家庭撤离。"
+
+    contract-1  "阿玛拉·科尔博士不会签署"
+    contract-2  "阿玛拉·科尔博士不会签署合同，除非价格降至以下水平"
+  * contract-3  "阿玛拉·科尔博士不会签署合同，除非价格降至50欧元以下。"
+  * contract-4  "阿玛拉·科尔博士不会签署合同，除非周五价格降至50欧元以下。"
+
+    airport-1  "向左转，继续行走"
+  * airport-2  "向左转，步行300米即可到达"
+    airport-3  "向左转，步行300米即可到达登机口B7，该登机口在"
+    airport-4  "向左转，步行300米即可到达登机口B7，该登机口在9点关闭。"
+
+  * rewrote text that was already on the screen
+
+======== HY-MT1.5 1.8B, English to Spanish ========
+
+  Caption   Steps that rewrote shown text  Shown text taken back
+  headset   2 of 4                         6%
+  flood     2 of 4                         6%
+  contract  1 of 3                         14%
+  airport   0 of 3                         0%
+  all       5 of 14                        7%
+
+    headset-1  "Nuestro nuevo auriculares, el Orbit 3, pesan"
+    headset-2  "Nuestro nuevo auriculares, el Orbit 3, pesan 180 gramos y se envían en…"
+  * headset-3  "Nuestro nuevo auriculares, el Orbit 3, pesan 180 gramos y se envían el 14 de marzo."
+  * headset-4  "Nuestro nuevo auriculares, el Orbit 3, pesan 180 gramos y se enviarán el 14 de marzo en 12 países, pero no en…"
+    headset-5  "Nuestro nuevo auriculares, el Orbit 3, pesan 180 gramos y se enviarán el 14 de marzo en 12 países, pero no en Canadá."
+
+    flood-1  "El río creció."
+  * flood-2  "El río aumentó 2 metros durante la noche, y el alcalde de"
+    flood-3  "El río aumentó 2 metros durante la noche, y el alcalde de Linden preguntó…"
+  * flood-4  "El río aumentó 2 metros durante la noche, y el alcalde de Linden solicitó que 400 familias se fueran antes de…"
+    flood-5  "El río aumentó 2 metros durante la noche, y el alcalde de Linden solicitó que 400 familias se fueran antes de las 6 de la tarde."
+
+    contract-1  "La Dra. Amara Cole no firmará."
+    contract-2  "La Dra. Amara Cole no firmará el contrato a menos que el precio caiga por debajo de"
+    contract-3  "La Dra. Amara Cole no firmará el contrato a menos que el precio caiga por debajo de 50 euros."
+  * contract-4  "La Dra. Amara Cole no firmará el contrato a menos que el precio baje a menos de 50 euros para el viernes."
+
+    airport-1  "Gire a la izquierda y camine."
+    airport-2  "Gire a la izquierda y camine 300 metros hasta"
+    airport-3  "Gire a la izquierda y camine 300 metros hasta la puerta B7, que cierra a las…"
+    airport-4  "Gire a la izquierda y camine 300 metros hasta la puerta B7, que cierra a las 9 de la mañana."
+
+  * rewrote text that was already on the screen
+
+======== HY-MT1.5 1.8B with Tencent's own prompt form, English to Chinese, with the fixed word for gate ========
+
+  Caption   Steps that rewrote shown text  Shown text taken back
+  headset   4 of 4                         41%
+  flood     4 of 4                         82%
+  contract  3 of 3                         25%
+  airport   3 of 3                         79%
+  all       14 of 14                       54%
+
+    headset-1  "我们的新耳机，Orbit 3，的重量为"
+  * headset-2  "我们的新款耳机——Orbit 3，重量为180克，将会随产品一同发货。"
+  * headset-3  "我们的新款耳机Orbit 3重180克，将于3月14日发货。"
+  * headset-4  "我们的新款耳机Orbit 3重180克，将于3月14日在12个国家发售，但在……国家则不会发售。"
+  * headset-5  "我们的新款耳机Orbit 3重180克，将于3月14日在12个国家发售，但在加拿大则不会上市。"
+
+    flood-1  "河流水位上升了"
+  * flood-2  "这条河在夜间水位上升了2米，市市长……"
+  * flood-3  "这条河在夜间水位上升了2米，林登的市长提出了请求"
+  * flood-4  "一夜之间，河水上涨了2米，林登的市长要求400户家庭提前撤离。"
+  * flood-5  "这条河在夜间水位上升了2米，林登的市长要求400户家庭在下午6点之前离开。"
+
+    contract-1  "阿玛拉·科尔博士不会签字"
+  * contract-2  "阿玛拉·科尔博士不会签署合同，除非价格降到更低水平。"
+  * contract-3  "阿玛拉·科尔博士不会签署合同，除非价格降至50欧元以下。"
+  * contract-4  "阿玛拉·科尔博士不会签署合同，除非周五之前价格降至50欧元以下。"
+
+    airport-1  "向左转，然后继续行走"
+  * airport-2  "向左转，再走300米即可到达目的地。"
+  * airport-3  "向左转，继续走300米，就到了登机口B7，该登机口在…时关闭。"
+  * airport-4  "向左转，再走300米，就能到达登机口B7。该登机口在9点关闭。"
+
+  * rewrote text that was already on the screen
+
+======== HY-MT1.5 1.8B with Tencent's own prompt form, English to Spanish ========
+
+  Caption   Steps that rewrote shown text  Shown text taken back
+  headset   4 of 4                         34%
+  flood     3 of 4                         35%
+  contract  2 of 3                         17%
+  airport   2 of 3                         17%
+  all       11 of 14                       28%
+
+    headset-1  "Nuestro nuevo auricular, el Orbit 3, tiene un peso…"
+  * headset-2  "Nuestro nuevo auricular, el Orbit 3, pesa 180 gramos y se envía en un paquete."
+  * headset-3  "Nuestro nuevo auricular, el Orbit 3, pesa 180 gramos. Se entregará el 14 de marzo."
+  * headset-4  "Nuestro nuevo auriculares, el Orbit 3, pesan 180 gramos. Serán enviados el 14 de marzo en 12 países. Pero no en…"
+  * headset-5  "Nuestro nuevo auriculares, el Orbit 3, pesan 180 gramos. Serán enviados el 14 de marzo en 12 países, pero no en Canadá."
+
+    flood-1  "El río se elevó."
+  * flood-2  "El río aumentó su nivel en 2 metros durante la noche. El alcalde de…"
+  * flood-3  "El nivel del río aumentó en 2 metros durante la noche. El alcalde de Linden solicitó…"
+    flood-4  "El nivel del río aumentó en 2 metros durante la noche. El alcalde de Linden solicitó que 400 familias abandonaran la zona antes de que ocurriera algo grave."
+  * flood-5  "El nivel del río aumentó en 2 metros durante la noche. El alcalde de Linden solicitó que 400 familias abandonaran el lugar antes de las 6 de la tarde."
+
+    contract-1  "La Dra. Amara Cole no va a firmar."
+  * contract-2  "La Dra. Amara Cole no firmará el contrato a menos que el precio baje por debajo de cierto nivel."
+  * contract-3  "La Dra. Amara Cole no firmará el contrato a menos que el precio baje a menos de 50 euros."
+    contract-4  "La Dra. Amara Cole no firmará el contrato a menos que el precio baje a menos de 50 euros para el viernes."
+
+    airport-1  "Gire a la izquierda y siga caminando."
+  * airport-2  "Gire a la izquierda y camine 300 metros."
+    airport-3  "Gire a la izquierda y camine 300 metros hasta la puerta B7. Esta se cierra a…"
+  * airport-4  "Gire a la izquierda y camine 300 metros hasta la puerta B7. Esta puerta cierra a las 9 de la mañana."
+
+  * rewrote text that was already on the screen

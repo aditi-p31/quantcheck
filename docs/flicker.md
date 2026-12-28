@@ -53,6 +53,8 @@ quantcheck flicker captions --tasks growing.jsonl --show-answers
 
 In Chinese the same model rewrote 10 of 14 steps. The fixed word for "gate" also turned up in the flood report, where nobody had said it.
 
+**Choosing a model?** See [four small models side by side](../examples/captions/README.md).
+
 ## Check translation details too
 
 The [translation pack](packs-reference.md#pack-translation) also checks names, numbers and other details.
