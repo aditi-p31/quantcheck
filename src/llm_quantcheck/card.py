@@ -62,7 +62,7 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def parse(text):
+def parse(text, *, parse_float=None):
     """Read one JSON object. A repeated key or a value like NaN is an error."""
     def unique(pairs):
         require(len(dict(pairs)) == len(pairs), "a JSON object has the same key twice")
@@ -71,8 +71,13 @@ def parse(text):
     def constant(_):
         raise Refused("a JSON number is not finite")
 
+    def finite(text):
+        number = float(text)
+        require(math.isfinite(number), "a JSON number is not finite")
+        return number
+
     try:
-        data = json.loads(text, object_pairs_hook=unique, parse_constant=constant)
+        data = json.loads(text, object_pairs_hook=unique, parse_constant=constant, parse_float=parse_float or finite)
     except (ValueError, RecursionError):
         raise Refused("this is not a JSON object") from None
     require(type(data) is dict, "this is not a JSON object")

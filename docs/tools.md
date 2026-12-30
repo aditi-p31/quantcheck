@@ -80,18 +80,20 @@ Choose one rule in `expect`. These three require a nonempty reply without calls.
 - `{"text": "23"}` requires this text somewhere. -23 is another number.
 - `{"exact": "Which city?"}` requires the whole answer. Use it for fixed wording. Extra claims and paraphrases fail. Case and internal spacing matter. Leading thinking blocks are removed and outer whitespace is trimmed.
 
-For tool arguments and `text`, case and extra spaces do not matter except in an `enum`. List order matters. Call order does not. An argument in the tool schema but absent from `expect` is ignored.
+Argument and `text` matching ignores case and extra spaces except in an `enum`. List order matters. Call order does not. Declared fields outside `expect` are ignored by default.
+
+[Check required arguments and the active Ollama window](tools-reference.md) with `--validate-schema` and `--min-ollama-context`.
 
 ## Good to know
 
 | Exit code | Meaning |
 |---|---|
 | 0 | done |
-| 1 | below `--min-passed`, or worse than the baseline |
-| 2 | no result. The last line says why |
+| 1 | below `--min-passed`, worse than the baseline, or below the requested Ollama context |
+| 2 | no result, including unknown required context |
 
 Only complete answers count. Errors, refusals, truncation and filtering fail a task. Mixed models or fingerprints, unknown finish reasons and cached baseline replays give no result. With `--baseline`, different requested names must yield different reported names.
 
-For another server, add `--base-url URL`, and `--key-env NAME` if it needs a key. For CI, add `--json FILE` or `--junit FILE`. The file `tools.private.json` holds all questions and answers.
+For remote servers use `--base-url URL` and optionally `--key-env NAME`. For CI use `--json FILE` or `--junit FILE`. Keep `tools.private.json` private. It contains questions and answers.
 
 The examples above come from a stand-in server.

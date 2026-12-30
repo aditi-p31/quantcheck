@@ -48,6 +48,10 @@ jobs:
           python -B -m unittest discover -s tests
           python -B examples/text/demo.py
           python -B harness/intoto.py verify-run examples/intoto/qwen2.5-coder-3b-instruct-q2_K
+      - name: Test the optional tool schema validator
+        run: |
+          python -m pip install '.[schema]'
+          python -B -m unittest discover -s tests -p 'test_tools_*.py' -v
 
   wheel-install:
     runs-on: ${{ matrix.os }}

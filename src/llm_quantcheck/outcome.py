@@ -524,8 +524,9 @@ def junit(suite, targets, include):
             ET.SubElement(known, "property", name="quantcheck.reason_code", value=target["reason_code"])
         if target["state"] != "answered":
             case = ET.SubElement(part, "testcase", classname=target["label"], name="target")
-            ET.SubElement(case, "error", type=target["state"], message=clean(target["reason"]))
-            counts["errors"] = 1
+            failure = target["state"] == "context_too_small"
+            ET.SubElement(case, "failure" if failure else "error", type=target["state"], message=clean(target["reason"]))
+            counts["failures" if failure else "errors"] = 1
         failed = {f["number"]: f for f in target["failures"]}
         total = target["tasks"] or 0
         for number in range(1, total + 1):
@@ -550,7 +551,7 @@ def junit(suite, targets, include):
                     if "answers" in found else "\nanswer: %s" % found["answer"]
             entry.text = clean(text)
             counts["failures" if blocks else "skipped"] += 1
-        part.set("tests", str(total + counts["errors"]))
+        part.set("tests", str(len(part.findall("testcase"))))
         for name, value in counts.items():
             part.set(name, str(value))
     return ET.tostring(top, encoding="utf-8", xml_declaration=True)
@@ -576,7 +577,9 @@ def results(args, command, suite, minimum, baseline, targets, code, times=(None,
 
 
 def new_settings(args):
-    """What --repeat, --seed and --temperature add to the JSON file. Without them nothing is added."""
+    """Non-default checks and sampling options for the JSON file."""
+    if getattr(args, "validate_schema", False):
+        return {"validate_schema": True}
     if not repeats.given(args):
         return {}
     first = repeats.asked(args)

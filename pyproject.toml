@@ -26,6 +26,7 @@ dependencies = []
 [project.optional-dependencies]
 # The README and the paper use this exact version.
 code = ["evalplus==0.3.1"]
+schema = ["jsonschema>=4.18,<5", "referencing>=0.30,<1"]
 
 [project.scripts]
 quantcheck = "llm_quantcheck.cli:main"
@@ -62,6 +63,7 @@ only-include = [
     "docs/sweep.md",
     "docs/sweep-reference.md",
     "docs/tools.md",
+    "docs/tools-reference.md",
     "CITATION.cff",
     "smoke_suite_v1.json",
     "harness/audit.py",
@@ -74,6 +76,7 @@ only-include = [
     "harness/text_screen.py",
     "rerun-2026-10/scripts/score_runs.py",
     "examples/ci/review.py",
+    "examples/tools/support.jsonl",
     "examples/digests/example.json",
     "examples/digests/seven-tags.json",
     "examples/intoto/qwen2.5-coder-3b-instruct-q2_K/README.md",

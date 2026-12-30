@@ -59,8 +59,8 @@ BUNDLED = [
     "smoke_suite_v1.json",
 ]
 MODULES = ["__init__.py", "__main__.py", "card.py", "cli.py", "demo.py", "doctor.py", "endpoint.py", "flicker.py", "hub.py", "label.py",
-           "outcome.py", "packs.py", "quick.py", "reasons.py", "repeats.py", "report.py", "short.py", "signs.py", "sweep.py", "tool_tasks.jsonl",
-           "tools.py"]
+           "ollama_context.py", "outcome.py", "packs.py", "quick.py", "reasons.py", "repeats.py", "report.py", "short.py", "signs.py", "sweep.py",
+           "tool_decimal.py", "tool_schema.py", "tool_tasks.jsonl", "tools.py"]
 PACK_FILES = ["format.jsonl", "packs.json", "smoke.jsonl", "translation.jsonl"]
 DEMO_FILES = ["damaged.jsonl", "unchanged.jsonl"]
 GUIDES = [name + end for name in ("action", "card", "cli", "packs", "quick", "sweep") for end in (".md", "-reference.md")]
@@ -157,7 +157,8 @@ class WheelInstallTests(unittest.TestCase):
         with tarfile.open(self.sdist) as archive:
             packed = {n.partition("/")[2] for n in archive.getnames()}
         self.assertFalse([n for n in packed if n.startswith(("results", "tests", "action.yml", ".github"))])
-        self.assertLessEqual({*BUNDLED, "docs/ci.md", "docs/flicker.md", "docs/label.md", "docs/pypi.md", "docs/report.md", "docs/tools.md", *("docs/" + n for n in GUIDES),
+        self.assertLessEqual({*BUNDLED, "docs/ci.md", "docs/flicker.md", "docs/label.md", "docs/pypi.md", "docs/report.md",
+                              "docs/tools.md", "docs/tools-reference.md", "examples/tools/support.jsonl", *("docs/" + n for n in GUIDES),
                               *("src/llm_quantcheck/task_packs/" + n for n in PACK_FILES),
                               *("src/llm_quantcheck/demo_answers/" + n for n in DEMO_FILES)}, packed)
 

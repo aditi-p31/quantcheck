@@ -5,6 +5,7 @@ The questions are in tool_tasks.jsonl. The checks are in judge() and nowhere els
 import contextlib
 import datetime
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -15,7 +16,7 @@ import time
 import types
 from urllib.error import HTTPError
 
-from llm_quantcheck import __version__, card, cli, endpoint, outcome, quick, short, signs
+from llm_quantcheck import __version__, card, cli, endpoint, ollama_context, outcome, quick, short, signs, tool_schema
 from llm_quantcheck.cli import note
 from llm_quantcheck.outcome import Stop
 
@@ -30,6 +31,7 @@ NO_ANSWER = (400, 422, 500)  # the server could not answer this one question. An
 GIVE_UP = 3  # so many of them before the first answer end the run too
 ID = re.compile("[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 PROBLEMS = {
+    **tool_schema.PROBLEMS,
     "invalid_call": "invalid tool call",
     "call_as_text": "wrote the call as text", "no_call": "no call", "cut_off": "cut off", "no_text": "no text",
     "wrong_function": "wrong function", "broken_json": "broken JSON arguments", "missing_field": "a field is missing",
@@ -90,7 +92,7 @@ def wrong_task(task):
 class Questions:
     """The bundled questions or an own file. It has the names that outcome.results() reads."""
 
-    def __init__(self, path=None):
+    def __init__(self, path=None, validate_schema=False):
         data = card.read(str(path or DATA), "--tasks")
         self.pack, self.version = (None, None) if path else ("tools", 1)
         self.sha256, self.tasks = card.sha256(data), []
@@ -110,6 +112,7 @@ class Questions:
         if not self.tasks:
             raise Stop("--tasks: there is no task in this file. Guide: %s" % GUIDE)
         self.count_tasks = not self.pack and any(not task["expect"].get("calls") for task in self.tasks)
+        self.validators = tool_schema.compile_tasks(self.tasks) if validate_schema else {}
 
     def name(self, number):
         return self.tasks[number]["id"]
@@ -159,43 +162,57 @@ def arguments_of(value):
     """(object, None) or (None, problem). The API has a JSON text there, but some servers send the object itself."""
     if value is None or isinstance(value, str) and not value.strip():
         return {}, None
-    if isinstance(value, str):
-        try:
+    try:
+        if isinstance(value, str):
             value = json.loads(value, object_pairs_hook=once)
-            json.dumps(value, allow_nan=False)  # NaN and overflows are not usable tool arguments
-        except Twice as exc:
-            return None, ("repeated_field", str(exc))
-        except (ValueError, RecursionError):
-            value = None
+        json.dumps(value, allow_nan=False)  # Reject overflows even for servers returning an object.
+    except Twice as exc:
+        return None, ("repeated_field", str(exc))
+    except (TypeError, ValueError, RecursionError):
+        value = None
     return (value, None) if isinstance(value, dict) else (None, ("broken_json", None))
 
 
-def compare(expected, got, schema, field=None):
+def compare(expected, got, schema, field=None, compiled=None):
     """None if the value is right, else (problem, field). Case and spaces of a text do not count, and 5.0 is 5."""
+    branches = tuple(compiled.branches(schema)) if compiled else ()
     schema = schema if isinstance(schema, dict) else {}
     if isinstance(expected, dict):
         if not isinstance(got, dict):
             return "wrong_type", field
-        known = schema["properties"] if isinstance(schema.get("properties"), dict) else expected
+        known = schema["properties"] if isinstance(schema.get("properties"), dict) else {}
         missing = [key for key in expected if key not in got]
         if missing:
             return "missing_field", missing[0]
-        found = [compare(value, got[key], known.get(key), key) for key, value in expected.items()]
-        found += [("unknown_field", key) for key in got if key not in known and key not in expected]
+        named = known
+        if compiled:
+            # A wildcard can constrain a requested key. It never authorizes an invented one.
+            named = {key for node in branches for key in node.get("properties", {})}
+            known = {key: tuple(tool_schema.fields(branches, key)) for key in expected}
+        found = [compare(value, got[key], known.get(key), key, compiled) for key, value in expected.items()]
+        found += [("unknown_field", key) for key in got if key not in named and key not in expected]
         return next(filter(None, found), None)
     if isinstance(expected, list):
         if not isinstance(got, list):
             return "wrong_type", field
         if len(got) != len(expected):
             return "wrong_value", field
-        return next(filter(None, (compare(e, g, schema.get("items"), field) for e, g in zip(expected, got))), None)
+        for i, (e, g) in enumerate(zip(expected, got)):
+            child = tuple(tool_schema.item(branches, i)) if compiled else schema.get("items")
+            problem = compare(e, g, child, field, compiled)
+            if problem:
+                return problem
+        return None
     number = isinstance(expected, (int, float)) and not isinstance(expected, bool)
     if number and isinstance(got, str):
         return "number_as_text", field
     if number and (isinstance(got, bool) or not isinstance(got, (int, float))) or not number and type(got) is not type(expected):
         return "wrong_type", field
-    if isinstance(expected, str) and "enum" not in schema:  # a tool takes only the exact words of an enum
-        expected, got = plain(expected), plain(got)
+    if isinstance(expected, str):
+        exact = (any(expected in node.get("enum", ()) or expected == node.get("const") for node in branches)
+                 if compiled else "enum" in schema)
+        if not exact:
+            expected, got = plain(expected), plain(got)
     return None if got == expected else ("wrong_value", field)
 
 
@@ -203,7 +220,7 @@ def plain(text):
     return " ".join(text.split()).casefold()
 
 
-def wrong_call(expected, got, task):
+def wrong_call(expected, got, task, validators=None):
     name, arguments = got
     if name != expected["name"]:
         return "wrong_function", None
@@ -211,7 +228,7 @@ def wrong_call(expected, got, task):
     if problem:
         return problem
     schema = next(t["function"].get("parameters") for t in task["tools"] if t["function"]["name"] == name)
-    return compare(expected["arguments"], arguments, schema)
+    return compare(expected["arguments"], arguments, schema, compiled=validators and validators[name])
 
 
 def is_call_text(text, task):
@@ -308,7 +325,7 @@ def ending(reply):
     return ENDS.get(choice.get("finish_reason"))
 
 
-def judge(task, reply):
+def judge(task, reply, validators=None, checked=None):
     """None if the model did the right thing, else (problem, field). "reply" is None if the server gave no answer."""
     if reply is None:
         return "server_error", None
@@ -333,11 +350,11 @@ def judge(task, reply):
         if "exact" in wanted:
             return None if text.strip() == wanted["exact"].strip() else ("text_mismatch", None)
         return None if "calls" in wanted or holds(text, wanted["text"]) else ("result_not_used", None)
-    taken, missed = assign([[not wrong_call(expected, got, task) for got in calls] for expected in wanted["calls"]])
+    taken, missed = assign([[not wrong_call(expected, got, task, validators) for got in calls] for expected in wanted["calls"]])
     left = [got for number, got in enumerate(calls) if number not in taken]
     if missed and left:
         expected = wanted["calls"][missed[0]]
-        problem = wrong_call(expected, next((g for g in left if g[0] == expected["name"]), left[0]), task)
+        problem = wrong_call(expected, next((g for g in left if g[0] == expected["name"]), left[0]), task, validators)
         return (ended, None) if ended and problem[0] == "broken_json" else problem
     if missed:
         return "too_few_calls", "%d of %d" % (len(calls), len(wanted["calls"]))
@@ -351,6 +368,13 @@ def judge(task, reply):
     # Some local servers omit IDs and types. A supplied ID must identify one function call.
     if any(call.get("type", "function") != "function" for call in message["tool_calls"]):
         return "invalid_call", None
+    if validators:
+        for name, arguments in known:
+            if checked is not None:
+                checked.add(task["id"])
+            problem = tool_schema.check(validators[name], arguments)
+            if problem:
+                return problem
     ids = [call["id"] for call in message["tool_calls"] if "id" in call]
     if any(not isinstance(key, str) or not key.strip() for key in ids):
         return "invalid_call", None
@@ -405,14 +429,46 @@ def our_words(text):
     return outcome.in_our_words(text, "--base-url")
 
 
+def parse_reply(text):
+    """Keep an overflow in direct arguments local to the bad task, even in the saved JSON."""
+    overflow = False
+
+    def number(raw):
+        nonlocal overflow
+        value = float(raw)
+        if not math.isfinite(value):
+            overflow = True
+        return value
+
+    reply = card.parse(text, parse_float=number)
+    if overflow:
+        # Save invalid object arguments as malformed argument text, as in the OpenAI wire format.
+        # A recorded comparison must still reject them. Never turn them into a missing or zero field.
+        for choice in reply.get("choices") or []:
+            message = choice.get("message") if isinstance(choice, dict) else None
+            if not isinstance(message, dict):
+                continue
+            calls = message.get("tool_calls")
+            for c in calls if isinstance(calls, list) else ():
+                function = c.get("function") if isinstance(c, dict) else None
+                if isinstance(function, dict) and "arguments" in function:
+                    try:
+                        json.dumps(function["arguments"], allow_nan=False)
+                    except ValueError:
+                        function["arguments"] = json.dumps(function["arguments"])
+        json.dumps(reply, allow_nan=False)  # An overflow elsewhere still makes the reply unusable.
+    return reply
+
+
 def ask(server, payload, place, first):
     """(reply, None), or (None, HTTP status) if the server could not answer this one question."""
     status = []
+    original = server.send
 
     def send(*args):
         status.clear()
         try:
-            return endpoint.Server.send(server, *args)
+            return original(*args)
         except HTTPError as exc:
             for words, help_text in NO_TOOLS:
                 if words in exc.start:
@@ -429,17 +485,25 @@ def ask(server, payload, place, first):
             raise Stop("the server refused %s (HTTP %d). It may not take tools for this model. Its log can say why."
                        % (place, status[0])) from None
         return None, status[0]
+    finally:
+        server.send = original
     try:
-        reply = card.parse(body.decode("utf-8"))
-    except (ValueError, card.Refused):
+        reply = parse_reply(body.decode("utf-8"))
+    except (ValueError, TypeError, RecursionError, card.Refused):
         raise Stop("the reply to %s is not a chat completion. Check --base-url." % place) from None
     if server.leaks(reply):
         raise Stop("the reply to %s repeats the key, so nothing was saved." % place)
     return reply, None
 
 
-def ask_all(server, args, tasks):
+def ask_all(server, args, questions, target, checked):
     """One row for each question, with the request and the reply, and the model name in the replies."""
+    tasks = questions.tasks
+    context, digest = target.get("ollama_context"), None
+    if context is not None:
+        note("quantcheck tools: checking the active Ollama context")
+        digest = ollama_context.record(server, args.model, None, context, None)
+    note("quantcheck tools: " + short.asking(target["label"], questions) + "\n")
     rows, answered, seen, spoke = [], False, None, time.monotonic()
     for number, task in enumerate(tasks, 1):
         if time.monotonic() - spoke >= endpoint.PROGRESS:
@@ -451,15 +515,17 @@ def ask_all(server, args, tasks):
         reply, status = ask(server, payload, place, not answered)
         answered = answered or reply is not None
         seen = same_model(reply, place, seen, args.reported_model)
+        if context is not None and reply is not None:
+            digest = ollama_context.record(server, args.model, reply, context, digest)
         if not answered and number >= min(GIVE_UP, len(tasks)):
             raise Stop("the server answered none of the first %d questions (HTTP %d). Its log can say why." % (number, status))
-        problem, field = judge(task, reply) or (None, None)
+        problem, field = judge(task, reply, questions.validators.get(task["id"]), checked) or (None, None)
         rows.append({"id": task["id"], "right": problem is None, "problem": problem, "detail": status or field,
                      "request": payload, "reply": reply})
     return rows, seen[0]
 
 
-def read_baseline(path, questions):
+def read_baseline(path, questions, minimum_context=None):
     """An earlier run: which questions were right, its replies, the model name it asked for and the one in its replies.
 
     The replies are checked again, so both runs have the same checks.
@@ -469,6 +535,8 @@ def read_baseline(path, questions):
         data = card.parse(card.decode(raw, "--baseline"))
     if data.get("schema") != SCHEMA:
         raise Stop("--baseline: give the %s of an earlier quantcheck tools." % FILE)
+    if data.get("validate_schema") and not questions.validators:
+        raise Stop("--baseline: this run used --validate-schema. Use it again to check both runs.")
     if data.get("tasks_sha256") != questions.sha256:
         raise Stop("--baseline: this file is about other questions. Ask the old build again with the same questions and this "
                    "version of quantcheck.")
@@ -476,12 +544,14 @@ def read_baseline(path, questions):
         rows = data["rows"]
         if [row["id"] for row in rows] != [task["id"] for task in questions.tasks]:
             raise ValueError
+        ollama_context.check_baseline(data, minimum_context)
         seen = None
         for number, row in enumerate(rows, 1):
             seen = same_model(row["reply"], "question %d" % number, seen)
         if seen and data.get("models_reported") != ([seen[0]] if seen[0] else []):
             raise Stop("the reported model names disagree with the saved replies.")
-        right = [judge(task, row["reply"]) is None for task, row in zip(questions.tasks, rows)]
+        right = [judge(task, row["reply"], questions.validators.get(task["id"])) is None
+                 for task, row in zip(questions.tasks, rows)]
     except Stop as exc:
         raise Stop("--baseline: %s Ask the old build again." % exc) from None
     except (KeyError, IndexError, TypeError, AttributeError, ValueError):
@@ -556,6 +626,9 @@ def compare_command(args, path):
     words = ["quantcheck", "tools", *(["--base-url", short.address(args.base_url)] if args.base_url else [])]
     words += ["--key-env", shlex.quote(args.key_env)] if args.key_env else []
     words += ["--tasks", "TASKS.jsonl"] if args.tasks else []
+    words += ["--validate-schema"] if args.validate_schema else []
+    if args.min_ollama_context:
+        words += ["--min-ollama-context", str(args.min_ollama_context)]
     words += ["--allow-http"] if args.allow_http else []
     return " ".join([*words, "--model", "OTHER-MODEL", "--baseline", shlex.quote(path)])
 
@@ -597,6 +670,16 @@ def screen(questions, rows, target, before, args, path, name):
     wrong = [row for row in rows if not row["right"]]
     new = [row for row, right in zip(rows, before or []) if right and not row["right"]]
     lines, old = [headline(target, before, args, questions.count_tasks)], len(wrong) - len(new)
+    if args.validate_schema:
+        lines.append("Argument schemas checked in %d of %d tasks." % (target["schema_tasks_checked"], len(rows)))
+        if target.get("schema_format_unchecked"):
+            lines.append("Formats were not checked. Format and content annotations are informational.")
+    if args.min_ollama_context:
+        readings = target["ollama_context"]["observed"]
+        lines.append("Ollama context after %d %s: lowest %d tokens, required %d."
+                     % (len(readings), "reply" if len(readings) == 1 else "replies", min(readings), args.min_ollama_context))
+    if args.min_ollama_context or args.validate_schema:
+        lines.append("Tool execution and workflow completion were not tested.")
     if name and name != args.model:
         lines += short.wrapped("Asked for model %s, the replies name %s." % (ascii(args.model), ascii(name)))
     if name and target["replies_without_model"]:
@@ -638,6 +721,10 @@ def build_parser():
                         help="%s of an earlier run. Exit 1 if something is wrong that was right there" % FILE)
     parser.add_argument("--min-passed", type=endpoint.positive(int), metavar="N", help="exit 1 below this count (default: no limit)")
     parser.add_argument("--tasks", metavar="FILE", help="your own tools and questions, see the guide")
+    parser.add_argument("--validate-schema", action="store_true",
+                        help="also check each call against its argument schema (requires llm-quantcheck[schema])")
+    parser.add_argument("--min-ollama-context", type=ollama_context.positive, metavar="N",
+                        help="check the Ollama context after each reply. Exit 1 below N tokens, 2 if unknown")
     parser.add_argument("--show-answers", action="store_true", help="print each wrong answer as a whole")
     parser.add_argument("--out-dir", metavar="DIR", help="folder for %s (default: a new quantcheck-tools-TIME)" % FILE)
     parser.add_argument("--json", metavar="FILE", help="new JSON summary for CI, without questions and answers")
@@ -660,12 +747,12 @@ def connect(args, root):
 
 
 def check(args, root, installed):
-    begun, questions = endpoint.now(), Questions(args.tasks)
+    begun, questions = endpoint.now(), Questions(args.tasks, args.validate_schema)
     if args.reported_model is not None and not args.reported_model.strip():
         raise Stop("--reported-model needs a nonempty model name.")
     outcome.check_minimum(args.min_passed, questions)
     outcome.new_files({"--junit": args.junit, "--json": args.json}, root, installed, (), args.out_dir, (FILE,))
-    old = read_baseline(args.baseline, questions) if args.baseline is not None else None
+    old = read_baseline(args.baseline, questions, args.min_ollama_context) if args.baseline is not None else None
     before = old and old.right
     if args.out_dir and os.path.lexists(os.path.join(args.out_dir, FILE)):
         raise Stop("--out-dir already holds a run. Give a new folder.")
@@ -676,8 +763,15 @@ def check(args, root, installed):
     label = outcome.shown(args.model) or card.NO_NAME
     target = {"label": label, "requested_model": label, "model": None, "replies_without_model": None, "state": "no_answer",
               "reason": "", "tasks": None, "passed": None, "newly_failed": None, "result": None, "gates_failed": [], "failures": []}
+    if args.min_ollama_context:
+        target["ollama_context"] = {"minimum": args.min_ollama_context, "observed": []}
+    checked = set()
+    if any(check.format_annotation for group in questions.validators.values() for check in group.values()):
+        target["schema_format_unchecked"] = True
 
     def finish(code):
+        if args.validate_schema:
+            target["schema_tasks_checked"] = len(checked)
         outcome.write_results(outcome.results(args, "tools", questions, args.min_passed, outcome.STORED if before else None,
                                               [target], code, (begun, endpoint.now())))
         return code
@@ -686,16 +780,24 @@ def check(args, root, installed):
     try:
         server = connect(args, root)
         folder, made = quick.make_folder(place, root, installed)
-        note("quantcheck tools: " + short.asking(target["label"], questions) + "\n")
-        rows, name = ask_all(server, args, questions.tasks)
+        rows, name = ask_all(server, args, questions, target, checked)
+        if args.validate_schema:
+            target["schema_tasks_checked"] = len(checked)
         if old:
             check_compared(rows, name, args.model, old)
         passed = sum(row["right"] for row in rows)
         path = Path(folder, FILE)
         outcome.write(path, quick.as_json({
             "schema": SCHEMA, "notice": NOTICE, "quantcheck": __version__, "started_utc": begun, "finished_utc": endpoint.now(),
+            **({"validate_schema": True, "schema_tasks_checked": len(checked)} if args.validate_schema else {}),
+            **({"schema_format_unchecked": True} if target.get("schema_format_unchecked") else {}),
+            **({"ollama_context": target["ollama_context"]} if args.min_ollama_context else {}),
             "url": server.url, "model_requested": args.model, "models_reported": [name] if name else [],
             "tasks_sha256": questions.sha256, "questions": len(rows), "right": passed, "rows": rows}))
+    except ollama_context.TooSmall as exc:
+        target.update(state="context_too_small", reason=str(exc), result="flagged", gates_failed=["below_ollama_context"])
+        note("quantcheck tools: " + str(exc))
+        return finish(1)
     except (Stop, endpoint.EndpointError, card.Refused) as exc:
         target["reason"] = outcome.plain(our_words(str(exc)))
         note("quantcheck tools: no result. " + our_words(getattr(exc, "new", None) or str(exc)))
@@ -720,6 +822,8 @@ def check(args, root, installed):
 
 def main(argv, root, installed):
     args = build_parser().parse_args(argv)
+    if args.list and (args.validate_schema or args.min_ollama_context):
+        return cli.fail("--list cannot check tool schemas or an active context. Give --model instead.")
     if root is None:
         return cli.fail("the bundled scripts are missing. Reinstall the package.")
     with contextlib.redirect_stderr(Said(sys.stderr, "--base-url", short="quantcheck tools")):
