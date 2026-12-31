@@ -137,15 +137,22 @@ class ExampleTests(unittest.TestCase):
         self.assertEqual(*prompts)
 
     def test_the_shared_start_never_ends_inside_a_word_or_a_number(self):
-        for before, after, start in (
+        for one, other, start in (
                 ("Gire a la izquierda", "Gire a la izquierda y camine", "Gire a la izquierda"),
                 ("El río sube", "El río subió", "El río"), ("El río sub", "El río subió", "El río"),
-                ("pesa 18 gramos", "pesa 180 gramos", "pesa"),
-                ("我们的新耳机", "我们的新款耳机", "我们的新"), ("将于3月1日", "将于3月14日", "将于3月"),
+                ("No firma nada", "No firmará nada", "No"), ("Pesa mucho.", "Pesa mucho, dice", "Pesa mucho"),
+                ("pesa 18 gramos", "pesa 180 gramos", "pesa"), ("pesa 18", "pesa 18,5 gramos", "pesa"),
+                ("pesa 18,5 gramos", "pesa 18,7 gramos", "pesa"), ("pesa 1.800 g", "pesa 1.500 g", "pesa"),
+                ("a las 9:30", "a las 9:45", "a las"), ("a las 9", "a las 9:45", "a las"), ("il a 1\u202f800", "il a 1\u202f500", "il a"),
+                ("son 18, creo", "son 18, dice", "son 18,"), ("at 6 a.m. today", "at 6 p.m. today", "at 6"), ("at 6 p", "at 6 p.m.", "at 6"),
+                ("I don", "I don't", "I"), ("dans l'eau", "dans l\u2019eau", "dans"), ("dans l'eau", "dans l'arbre", "dans"),
+                ("a well-known", "a well-made", "a"), ("Turn left - now", "Turn left - then", "Turn left -"),
+                ("我们的新耳机", "我们的新款耳机", "我们的新"), ("将于3月1日", "将于3月14日", "将于3月"), ("重18.5克", "重18.7克", "重"),
                 ("รถไฟมา", "รถไฟมาถึง", "รถไฟมา"), ("ที", "ที่นี่", ""), ("집에 가", "집에 가요", "집에"), ("वह जात", "वह जाता", "वह"),
-                ("Hola", "Hola", "Hola"), ("", "Hola", ""), ("Hola", "", "")):
-            with self.subTest(after=after):
-                self.assertEqual(flicker.agreed(before, after), start)
+                ("Hola", "Hola", "Hola"), ("", "Hola", "")):
+            for before, after in ((one, other), (other, one)):
+                with self.subTest(before=before, after=after):
+                    self.assertEqual(flicker.agreed(before, after), start)
 
     def test_a_missing_full_stop_is_no_rewrite(self):
         self.assertEqual(flicker.step("El río.", "El río subió"), (6, 0))

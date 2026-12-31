@@ -98,7 +98,7 @@ which task numbers belong together.
 
 - **Compare several models:** use [`quantcheck sweep`](sweep.md) in place of `quick`. Then `flicker` needs no task file.
 - **Stop a release:** `--max-rewritten 3` ends with exit code 1 if more than 3 steps rewrote shown text, or if an answer is empty.
-- **With `--hold-back`** the limit still counts the full translations, so a blank screen cannot pass.
+- **With `--hold-back`** the limit still counts the full translations. It does not check what viewers would see or how long they wait.
 - **What counts:** text is taken back from the first character that differs. A full stop or comma at the end does not count, a changed space does.
 - **What it does not measure:** sound, speed, or an app that shows the model its earlier translation. Each caption is asked on its own here.
 - We wrote some rules after we read the answers of this model: "unless", English words that stay, and "gate" in the wrong talk.

@@ -52,19 +52,31 @@ def measure(tasks, answers):
 
 
 def in_word(char):
-    """Whether cutting beside this character could cut a word or a number."""
+    """Whether the character belongs to a word or a number that is set apart by spaces."""
     return unicodedata.category(char)[0] in "LMN" and not unicodedata.name(char, "").startswith(NO_SPACES)
 
 
+def splits(text, cut):
+    """Whether a cut at this place would show a part of a word or a number."""
+    if not 0 < cut < len(text):
+        return False
+    left, right = text[cut - 1], text[cut]
+    if unicodedata.category(right)[0] == "M" or in_word(left) and in_word(right):
+        return True
+    for at in (cut - 1, cut):  # a joining mark just before or just after the cut
+        around = text[at - 1:at] + text[at + 1:at + 2]
+        if len(around) == 2 and (text[at] in "-.'\u2019" and in_word(around[0]) and in_word(around[1])
+                                 or text[at] in ",:/\u00a0\u202f" and around.isdigit()):
+            return True
+    return False
+
+
 def agreed(before, after):
-    """The start that two translations share. A word or a number that may still grow is left out."""
-    after = after.strip()
-    cut = len(os.path.commonprefix([before.strip(), after]))
-    while 0 < cut < len(after) and unicodedata.category(after[cut])[0] == "M":  # never a letter without its accent
+    """The start that two translations share, without a word or a number they do not share as a whole."""
+    before, after = before.strip(), after.strip()
+    cut = len(os.path.commonprefix([before, after]))
+    while splits(before, cut) or splits(after, cut):
         cut -= 1
-    if cut < len(after) and in_word(after[cut]):
-        while cut and in_word(after[cut - 1]):
-            cut -= 1
     return after[:cut].rstrip()
 
 
