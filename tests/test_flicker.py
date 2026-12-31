@@ -69,6 +69,27 @@ class FlickerCase(QuickCase):
         self.assertEqual(code, 1)
         self.assertIn("FLAGGED, a caption without text cannot pass.", out)
 
+    def test_holding_back_shows_only_what_two_translations_agree_on(self):
+        said = {**STEADY, "a1": "El río sube", "a2": "El río subió.", "a3": "El río subió rápido.", "b1": "Cierra la", "b2": "Cierre la puerta."}
+        self.ask(model=said)
+        plain = self.flicker("run")[1]
+        code, out, err = self.flicker("run", "--hold-back", "--show-answers")
+        self.assertEqual((code, err), (0, ""))
+        self.assertTrue(plain.startswith("  Caption"))
+        self.assertIn(plain.rstrip("\n"), out)
+        held = out.split("Held back")[1]
+        self.assertRegex(held, r"all +0 of 3 +0%")
+        self.assertIn("Nothing to show yet in 2 of 3 growing captions.", held)
+        for line in ('a1  ""', 'a2  "El río"', 'a3  "El río subió rápido."', 'b1  ""', 'b2  "Cierre la puerta."'):
+            self.assertIn(line, held)
+
+    def test_the_limit_still_counts_every_translation_when_text_is_held_back(self):
+        self.ask(bad=JUMPY)
+        code, out, _ = self.flicker("run", "--hold-back", "--max-rewritten", "2")
+        self.assertEqual(code, 1)
+        self.assertRegex(out.split("Held back")[1], r"all +0 of 3")
+        self.assertIn("FLAGGED, at most 2 may rewrite shown text.", out)
+
     def test_every_repeat_and_every_build_is_shown(self):
         self.ask("again", more=("--repeat", "2"), good=STEADY)
         out = self.flicker("again")[1]
@@ -114,6 +135,17 @@ class ExampleTests(unittest.TestCase):
             self.assertEqual([len(chain) for chain in flicker.chains(suite.tasks)], [5, 5, 4, 4])
             prompts.append([task["prompt"] for task in suite.tasks])
         self.assertEqual(*prompts)
+
+    def test_the_shared_start_never_ends_inside_a_word_or_a_number(self):
+        for before, after, start in (
+                ("Gire a la izquierda", "Gire a la izquierda y camine", "Gire a la izquierda"),
+                ("El río sube", "El río subió", "El río"), ("El río sub", "El río subió", "El río"),
+                ("pesa 18 gramos", "pesa 180 gramos", "pesa"),
+                ("我们的新耳机", "我们的新款耳机", "我们的新"), ("将于3月1日", "将于3月14日", "将于3月"),
+                ("รถไฟมา", "รถไฟมาถึง", "รถไฟมา"), ("ที", "ที่นี่", ""), ("집에 가", "집에 가요", "집에"), ("वह जात", "वह जाता", "वह"),
+                ("Hola", "Hola", "Hola"), ("", "Hola", ""), ("Hola", "", "")):
+            with self.subTest(after=after):
+                self.assertEqual(flicker.agreed(before, after), start)
 
     def test_a_missing_full_stop_is_no_rewrite(self):
         self.assertEqual(flicker.step("El río.", "El río subió"), (6, 0))

@@ -55,6 +55,29 @@ In Chinese the same model rewrote 10 of 14 steps. The fixed word for "gate" also
 
 **Choosing a model?** See [four small models side by side](../examples/captions/README.md).
 
+## 4. Try holding text back
+
+Captions jump less if they show only the words that two translations in a row agree on. This is often called local agreement. `--hold-back` counts what viewers would see, on the answers you already have:
+
+```sh
+quantcheck flicker captions --tasks growing.jsonl --hold-back
+```
+
+```text
+  Held back, only what two translations in a row agree on:
+  Caption   Steps that rewrote shown text  Shown text taken back
+  headset   1 of 4                         100%
+  flood     0 of 4                         0%
+  contract  0 of 3                         0%
+  airport   0 of 3                         0%
+  all       1 of 14                        6%
+  Nothing to show yet in 9 of 14 growing captions. The last caption of each is shown in full.
+```
+
+9 rewrites became 1, but viewers wait longer for the words. Add `--show-answers` to read what they would see. It cannot repair a steady mistake: "if" in `contract` stays.
+
+You need QuantCheck 3.14.0 or newer. [The same rule on four models](../examples/captions/README.md#hold-text-back)
+
 ## Check translation details too
 
 The [translation pack](packs-reference.md#pack-translation) also checks names, numbers and other details.
@@ -75,6 +98,7 @@ which task numbers belong together.
 
 - **Compare several models:** use [`quantcheck sweep`](sweep.md) in place of `quick`. Then `flicker` needs no task file.
 - **Stop a release:** `--max-rewritten 3` ends with exit code 1 if more than 3 steps rewrote shown text, or if an answer is empty.
+- **With `--hold-back`** the limit still counts the full translations, so a blank screen cannot pass.
 - **What counts:** text is taken back from the first character that differs. A full stop or comma at the end does not count, a changed space does.
 - **What it does not measure:** sound, speed, or an app that shows the model its earlier translation. Each caption is asked on its own here.
 - We wrote some rules after we read the answers of this model: "unless", English words that stay, and "gate" in the wrong talk.

@@ -6,6 +6,7 @@ from collections import Counter
 import json
 import os
 from pathlib import Path
+import unicodedata
 
 from llm_quantcheck import card, cli, endpoint, label, outcome, packs, short, sweep
 from llm_quantcheck.cli import note
@@ -15,6 +16,8 @@ from llm_quantcheck.report import Different
 GUIDE = "https://github.com/aditi-p31/quantcheck/blob/main/docs/flicker.md"
 RECORD = "record.private.json"
 ENDS = " \t\r\n.,;:!?\u2026\u3002\uff0c\u3001\uff1b\uff1a\uff01\uff1f"  # a full stop that goes away is no rewrite
+
+NO_SPACES = ("CJK", "HIRAGANA", "KATAKANA", "THAI", "LAO", "KHMER", "MYANMAR")  # words are not set apart by spaces
 
 
 def chains(tasks):
@@ -46,6 +49,47 @@ def measure(tasks, answers):
                      "shown": sum(shown for _, shown, _ in steps), "taken_back": sum(lost for _, _, lost in steps),
                      "tasks": chain, "empty": sum(not answers[number].strip() for number in chain)})
     return rows
+
+
+def in_word(char):
+    """Whether cutting beside this character could cut a word or a number."""
+    return unicodedata.category(char)[0] in "LMN" and not unicodedata.name(char, "").startswith(NO_SPACES)
+
+
+def agreed(before, after):
+    """The start that two translations share. A word or a number that may still grow is left out."""
+    after = after.strip()
+    cut = len(os.path.commonprefix([before.strip(), after]))
+    while 0 < cut < len(after) and unicodedata.category(after[cut])[0] == "M":  # never a letter without its accent
+        cut -= 1
+    if cut < len(after) and in_word(after[cut]):
+        while cut and in_word(after[cut - 1]):
+            cut -= 1
+    return after[:cut].rstrip()
+
+
+def hold_back(tasks, answers):
+    """What the viewer sees when a growing caption shows only what two translations in a row agree on."""
+    shown = list(answers)
+    for chain in chains(tasks):
+        shown[chain[0]] = ""
+        for last, number in zip(chain, chain[1:-1]):
+            shown[number] = agreed(answers[last], answers[number])
+    return shown
+
+
+def print_held(tasks, answers, rows, show_answers):
+    shown = hold_back(tasks, answers)
+    print("\n  Held back, only what two translations in a row agree on:")
+    print("\n".join(table(measure(tasks, shown))[0]))
+    growing = [number for row in rows for number in row["tasks"][:-1]]
+    print("  Nothing to show yet in %d of %d growing captions. The last caption of each is shown in full."
+          % (sum(not shown[number] for number in growing), len(growing)))
+    if show_answers:
+        for row in rows:
+            print()
+            for number in row["tasks"]:
+                print("    %s  %s" % (display_name(tasks[number]["id"]), visible(shown[number])))
 
 
 def read_answers(path, suite):
@@ -87,13 +131,15 @@ def table(rows):
 
 def build_parser():
     parser = outcome.Parser(
-        prog="quantcheck flicker", allow_abbrev=False, usage="quantcheck flicker FOLDER [--tasks TASKS.jsonl] [--show-answers] [--max-rewritten N]",
+        prog="quantcheck flicker", allow_abbrev=False, usage="quantcheck flicker FOLDER [--tasks TASKS.jsonl] [--show-answers] [--hold-back] [--max-rewritten N]",
         description="For live captions and translation: how much of the text on the screen does the model take back while the sentence grows?",
         epilog="FOLDER is the --out-dir of quantcheck quick or sweep. No model is asked. Exit codes: 0 done, 1 more steps than "
                "--max-rewritten rewrote shown text, an answer is empty while a limit is set, or the sweep does not check equal, 2 something cannot be used. Guide: " + GUIDE)
     parser.add_argument("folder", metavar="FOLDER", help="the --out-dir folder of quantcheck quick or sweep")
     parser.add_argument("--tasks", metavar="FILE", help="the task file of a quick run. A sweep keeps its own copy")
     parser.add_argument("--show-answers", action="store_true", help="print the text of every step")
+    parser.add_argument("--hold-back", action="store_true",
+                        help="also count what viewers would see if a caption showed only the text that two translations in a row agree on")
     parser.add_argument("--max-rewritten", type=int, metavar="N", help="exit 1 if more than N steps of a run rewrote shown text")
     return parser
 
@@ -140,6 +186,8 @@ def run(args, root):
         if empty:
             print("  %d of %d answers are empty. An empty answer rewrites nothing, so the count above can look too good."
                   % (empty, sum(len(row["tasks"]) for row in rows)))
+        if args.hold_back:
+            print_held(suite.tasks, answers, rows, args.show_answers)
         if args.max_rewritten is not None and (empty or whole["n"] > args.max_rewritten):
             print("  FLAGGED, %s" % ("a caption without text cannot pass." if empty else "at most %d may rewrite shown text." % args.max_rewritten))
             code = 1

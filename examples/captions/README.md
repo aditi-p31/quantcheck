@@ -20,6 +20,21 @@ Each cell gives Chinese / Spanish.
 
 [Read all 144 captions](answers.txt)
 
+## Hold text back
+
+Show only the words that two translations in a row agree on, and every model rewrites less:
+
+| Model, Q4_K_M | Updates that rewrote shown text | Growing captions with nothing to show yet |
+|---|---|---|
+| Qwen2.5 3B Instruct | 5 / 1 of 14, before 10 / 9 | 6 / 9 of 14 |
+| Qwen3 4B, thinking off | 2 / 1 of 14, before 10 / 5 | 4 / 4 of 14 |
+| Gemma 3 4B IT | 2 / 0 of 14, before 10 / 5 | 5 / 4 of 14 |
+| HY-MT1.5 1.8B | 1 / 2 of 14, before 11 / 5 | 7 / 4 of 14 |
+
+The first caption of each talk has nothing to agree with yet, so 4 of 14 is the least possible. Add `--hold-back` to the last command below to count it (QuantCheck 3.14.0 or newer).
+
+The makers of VoxNexus-MT ran these captions on their own 0.6B model and [shared a replay of this rule](https://github.com/VUILabsAI/Luna-Translator/issues/144#issuecomment-8245239403), which gave us the idea.
+
 ## Run it yourself
 
 You need [llama.cpp](https://github.com/ggml-org/llama.cpp) and the model file.
