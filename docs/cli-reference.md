@@ -62,7 +62,7 @@ their usage to stderr and exit 2 without running the script.
 | `quantcheck sweep` | the same for many targets | running servers, or llama-server |
 | `quantcheck tools` | none, new in the package. [The guide](tools.md) | a running OpenAI-compatible server |
 | `quantcheck report` | none, new in the package. [The guide](report.md) | the folder of a `quick` run or of a sweep |
-| `quantcheck label` | none, new in the package. [The guide](label.md) | the folder of a sweep |
+| `quantcheck label` | none, new in the package. [The guide](label.md) | the folder of a sweep, or answers that you saved earlier |
 
 `quantcheck verify-run` is another spelling of `quantcheck verify`.
 

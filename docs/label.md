@@ -4,16 +4,16 @@ A safe referral and an incorrect diagnosis can both fail a word check. Review th
 
 ## 1. Make the page
 
-Start with a [sweep](sweep.md). Older labels still work. If a tag filter excluded only blank replies, reopen the labels on a newly filtered page and save again.
+Start with a [sweep](sweep.md), or use [answers you already have](#already-have-the-answers).
 
 ```sh
 quantcheck sweep builds.txt --tasks my-prompts.jsonl --max-tokens 500 --out-dir choice
 quantcheck label choice
 ```
 
-Open `choice-label.html` in your browser. Label each answer with a click or a number key, then press **Save labels**.
+Open `choice-label.html` in your browser. Label each answer, then press **Save labels**.
 
-Identical replies appear once. Blank replies count separately, even when every model skips a question. If the entire selection is blank, check the sweep table.
+Identical replies appear once. Blank ones are counted for you.
 
 ## 2. Count the labels
 
@@ -43,9 +43,26 @@ The person and the automatic check do not agree:
 - model-a: ref-mix failed the automatic check, but the person says pass
 ```
 
-`quantcheck report choice --labels labels.json` puts these counts on a page for your team.
+`quantcheck report choice --labels labels.json` makes a page for your team.
 
-These results cover six English, Hindi and Hinglish questions asked three times on two small models.
+These results: six questions, three times, two small models.
+
+## Already have the answers?
+
+From version 3.15.0. Give one file for each model, with the same question IDs.
+
+```sh
+quantcheck label --saved model-a=a.jsonl --saved model-b=b.jsonl
+quantcheck label --saved model-a=a.jsonl --saved model-b=b.jsonl labels.json
+```
+
+JSON lines, a JSON list, CSV and OpenAI batch results work:
+
+```json
+{"id": "ref-hi", "prompt": "...", "answer": "..."}
+```
+
+Other names? Add `--fields prompt=text,answer=response.text,tag=language`. No prompts in the files? Add `--questions FILE`. Questions missing from a file are left out.
 
 ## Options
 

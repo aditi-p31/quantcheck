@@ -59,7 +59,7 @@ BUNDLED = [
     "smoke_suite_v1.json",
 ]
 MODULES = ["__init__.py", "__main__.py", "card.py", "cli.py", "demo.py", "doctor.py", "endpoint.py", "flicker.py", "hub.py", "label.py",
-           "ollama_context.py", "outcome.py", "packs.py", "quick.py", "reasons.py", "repeats.py", "report.py", "short.py", "signs.py", "sweep.py",
+           "ollama_context.py", "outcome.py", "packs.py", "quick.py", "reasons.py", "repeats.py", "report.py", "saved.py", "short.py", "signs.py", "sweep.py",
            "tool_decimal.py", "tool_schema.py", "tool_tasks.jsonl", "tools.py"]
 PACK_FILES = ["format.jsonl", "packs.json", "smoke.jsonl", "translation.jsonl"]
 DEMO_FILES = ["damaged.jsonl", "unchanged.jsonl"]

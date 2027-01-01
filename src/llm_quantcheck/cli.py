@@ -120,7 +120,7 @@ SUMMARIES = {
     "fetch": "download GGUF files, verify them and print where they are",
     "flicker": "live captions: how much shown text a model takes back while the sentence grows",
     "hub ls": "list the GGUF files of a repository with their sizes",
-    "label": "read the answers of a sweep side by side, label them and count the labels",
+    "label": "read the answers of a sweep or of saved files side by side, label them and count the labels",
     "packs": "list, inspect or export bundled tasks",
     "quick": "check one model with --model NAME or --gguf FILE.gguf",
     "report": "write one page about the folder of a quick run or of a sweep",

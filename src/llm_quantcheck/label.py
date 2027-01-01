@@ -1,4 +1,4 @@
-"""Let a person label the answers of a sweep without seeing which model wrote them, and count the labels of each build.
+"""Let a person label the answers of a sweep or of saved files without seeing which model wrote them, and count the labels.
 
 The folder is checked first. The page asks no model, loads nothing and grades nothing. The same command reads its labels again.
 """
@@ -15,7 +15,7 @@ import shlex
 import sys
 import unicodedata
 
-from llm_quantcheck import card, cli, endpoint, hub, outcome, packs, report, sweep
+from llm_quantcheck import card, cli, endpoint, hub, outcome, packs, report, saved, sweep
 from llm_quantcheck.cli import note
 from llm_quantcheck.outcome import Stop
 from llm_quantcheck.report import Different
@@ -74,7 +74,7 @@ $('save').onclick = () => {
     questions: all.map(q => q.number), filtered: data.filtered, labels}, null, 1);
   link.href = URL.createObjectURL(new Blob([text], {type: 'application/json'})); link.download = 'labels.json'; link.click();
   setTimeout(() => URL.revokeObjectURL(link.href), 5000);
-  $('note').textContent = 'Saved as labels.json in your downloads. To count them: quantcheck label FOLDER labels.json'
+  $('note').textContent = 'Saved as labels.json in your downloads. To count them, run your quantcheck label command again with labels.json at its end.'
 };
 $('again').onclick = () => {
   if (sure) { labels = {}; keep(); at = 0; show(); $('note').textContent = 'All labels are removed. The next person can start.' }
@@ -165,13 +165,14 @@ def questions_in(data, tags):
     for tag in tags or ():
         if tag not in known:
             raise Stop("--tag: no question has the tag %s." % ascii(tag))
+    even = len({len(runs) for runs in data["builds"].values()}) == 1  # otherwise "given 3 times" names the build with more runs
     for number, task in enumerate(suite.tasks, 1):
         if tags and task.get("tag") not in tags:
             continue
         given = Counter(rows[number - 1] for runs in data["builds"].values() for rows, _ in runs)
         empty = sum(n for (text, _), n in given.items() if not text.strip())
-        answers = sorted(({"id": code_of(suite, number, a), "text": a[0], "cut": a[1], "times": n}
-                          for a, n in given.items() if a[0].strip()), key=lambda a: a["id"].partition("-")[2])
+        answers = sorted(({"id": code_of(suite, number, a), "text": a[0], "cut": a[1] or (number, a[0]) in data.get("cut", ()),
+                           "times": n if even else 1} for a, n in given.items() if a[0].strip()), key=lambda a: a["id"].partition("-")[2])
         # A question with only blanks still belongs in the saved question list and every build's counts.
         found.append({"number": number, "id": task["id"], "tag": task.get("tag"), "system": task.get("system"),
                       "prompt": task["prompt"], "answers": answers, "empty": empty})
@@ -204,7 +205,7 @@ def read_labels(suite, path):
     if not good:
         raise Stop("LABELS: %s was not saved by the page of quantcheck label." % ascii(name))
     if found["tasks_sha256"] != suite.sha256 or max(numbers, default=0) > len(suite.tasks):
-        raise Stop("LABELS: %s belongs to other questions than this sweep." % ascii(name))
+        raise Stop("LABELS: %s belongs to other questions than these answers.%s" % (ascii(name), getattr(suite, "hint", "")))
     return {"name": name, "words": words, "labels": labels, "numbers": sorted(set(numbers)), "filtered": filtered}
 
 
@@ -250,7 +251,7 @@ def counted(data, given, baseline):
     for name, runs in data["builds"].items() if {"pass", "fail"} <= set(given["words"]) else ():
         for word, failed, text in (("pass", True, "failed the automatic check, but the person says pass"),
                                    ("fail", False, "passed the automatic check, but the person says fail")):
-            these = [n for n in numbers if any(label_of(suite, given, n, rows[n - 1]) == word and (n in bad) is failed for rows, bad in runs)]
+            these = [n for n in numbers if any(bad is not None and label_of(suite, given, n, rows[n - 1]) == word and (n in bad) is failed for rows, bad in runs)]
             found += ["%s: %s %s" % (name, named(suite, [(n, "") for n in these]), text)] if these else []
     return blocks + ([("p", "The person and the automatic check do not agree:"), ("list", found)] if found else [])
 
@@ -322,46 +323,64 @@ def build_parser():
     parser = outcome.Parser(
         prog="quantcheck label", allow_abbrev=False,
         usage="quantcheck label FOLDER                 make the page for a person\n"
-              "       quantcheck label FOLDER LABELS.json ...  count the labels of each build",
-        description="Read the answers of a sweep side by side and label them, without seeing which model wrote them. Then count the labels "
-                    "of each build.",
+              "       quantcheck label FOLDER LABELS.json ...  count the labels of each build\n"
+              "       quantcheck label --saved NAME=FILE --saved NAME=FILE [LABELS.json ...]  the same for answers that you already have",
+        description="Read the answers of a sweep, or answers that you saved earlier, side by side and label them, without seeing which model "
+                    "wrote them. Then count the labels of each build.",
         epilog="The page is one private HTML file that loads nothing. The labels file has no questions and no answers. Exit codes: 0 done, "
                "1 the folder does not check equal, 2 something cannot be used. Guide: " + GUIDE)
-    parser.add_argument("folder", metavar="FOLDER", help="the --out-dir folder of quantcheck sweep")
+    parser.add_argument("folder", metavar="FOLDER", nargs="?", help="the --out-dir folder of quantcheck sweep. Leave it out with --saved")
     parser.add_argument("labels", metavar="LABELS.json", nargs="*", help="labels that the page saved. Give several files to compare people")
+    parser.add_argument("--saved", action="append", type=saved.target, metavar="NAME=FILE",
+                        help="answers that one model already gave, as JSON lines, a JSON list or CSV. Once for each model")
+    parser.add_argument("--questions", metavar="FILE", help="with --saved: a file with the questions, if the answers do not have them")
+    parser.add_argument("--fields", type=saved.fields, metavar="ROLE=FIELD,...",
+                        help="with --saved: where to find id, prompt, answer, tag and system, for example prompt=text,answer=response")
     parser.add_argument("--tag", action="append", metavar="TAG", help="only the questions with this tag, for example safety. Can be repeated")
     parser.add_argument("--words", type=split_words, metavar="A,B,...", help="2 to 9 labels of your own (default: %s)" % ",".join(WORDS))
-    parser.add_argument("--out", metavar="FILE", help="new file for the page (default: FOLDER-label.html next to the folder)")
-    parser.add_argument("--baseline", metavar="BUILD", help="with LABELS: compare each build with this one (default: the baseline of the sweep)")
+    parser.add_argument("--out", metavar="FILE", help="new file for the page (default: FOLDER-label.html next to the folder, or saved-label.html)")
+    parser.add_argument("--baseline", metavar="BUILD", help="with LABELS: compare each build with this one (default: the baseline of the sweep, or the first --saved)")
     return parser
 
 
+def source_of(args, root):
+    return saved.answers_in(args.saved, args.questions, args.fields) if args.saved else answers_in(root, args.folder)
+
+
+def command_of(args):
+    """The command that made the page, to be given again with the labels."""
+    parts = [part for name, path in args.saved or () for part in ("--saved", "%s=%s" % (name, path))] or [Path(args.folder).as_posix()]
+    parts += ["--questions", args.questions] if args.questions else []
+    parts += ["--fields", ",".join("%s=%s" % pair for pair in args.fields.items())] if args.fields else []
+    return "quantcheck label " + " ".join(map(shlex.quote, parts))
+
+
 def make_page(args, root, installed):
-    out = args.out if args.out is not None else report.default_out(args.folder, "-label.html")
+    out = args.out if args.out is not None else "saved-label.html" if args.saved else report.default_out(args.folder, "-label.html")
     outcome.new_files({"--out": out}, root, installed)
-    if cli.inside(out, args.folder):
+    if args.folder and cli.inside(out, args.folder):
         raise Stop("--out must not be in FOLDER, because the check of a sweep names every file that it did not write.")
-    data = answers_in(root, args.folder)
+    data = source_of(args, root)
     questions = questions_in(data, args.tag)
     if not any(q["answers"] for q in questions):
         raise Stop("there is nothing to label, because every answer is empty.")
     outcome.write(out, page(data["suite"], args.words or list(WORDS), questions).encode("utf-8"))
     print("%d answers to %d questions. Open this page in your browser: %s" % (
         sum(len(q["answers"]) for q in questions), len(questions), shlex.quote(Path(out).as_posix())))
-    print("Then count the labels: quantcheck label %s labels.json" % shlex.quote(Path(args.folder).as_posix()))
+    show("Then count the labels: %s labels.json" % command_of(args))
     return data
 
 
+def show(text):
+    encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
+    print(text.encode(encoding, "backslashreplace").decode(encoding))
+
+
 def count_labels(args, root):
-    data = answers_in(root, args.folder)
+    data = source_of(args, root)
     if args.baseline is not None and args.baseline not in data["builds"]:
-        raise Stop("--baseline: no build of this sweep with answers has this name. Its builds: %s." % ", ".join(data["builds"]))
+        raise Stop("--baseline: no build with answers has this name. The builds: %s." % ", ".join(data["builds"]))
     given = [read_labels(data["suite"], path) for path in args.labels]
-
-    def show(text):
-        encoding = getattr(sys.stdout, "encoding", None) or "utf-8"
-        print(text.encode(encoding, "backslashreplace").decode(encoding))
-
     for one in given:
         show("\n".join(["%s:" % one["name"], *in_lines(counted(data, one, args.baseline or data["baseline"])), ""]))
     for first, second in combinations(given, 2):
@@ -374,13 +393,22 @@ def main(argv, root, installed):
     if root is None:
         return cli.fail("the bundled scripts are missing. Reinstall the package.")
     try:
-        if not os.path.isdir(args.folder):
-            raise Stop("FOLDER: this is not a folder.")
+        if args.saved:
+            args.labels = [path for path in (args.folder, *args.labels) if path]
+            args.folder = None
+        elif args.questions or args.fields:
+            raise Stop("--questions and --fields are for --saved NAME=FILE.")
+        elif not args.folder:
+            raise Stop("give the folder of quantcheck sweep, or answers that you have with --saved NAME=FILE.")
+        elif not os.path.isdir(args.folder):
+            raise Stop("FOLDER: this is not a folder. For answers in a file use --saved NAME=FILE.")
         if args.labels and (args.tag or args.words or args.out):
             raise Stop("--tag, --words and --out are for making the page. Leave them out to count labels.")
         if args.baseline is not None and not args.labels:
             raise Stop("--baseline is for counting. Give the labels file too.")
         data = count_labels(args, root) if args.labels else make_page(args, root, installed)
+        for line in data.get("notes", ()):
+            show(line)
         for name, reason in data["silent"].items():
             print("%s has %s: %s" % (name, "repeats without answers" if name in data["builds"] else "no answers and is not counted", reason))
         return 0
